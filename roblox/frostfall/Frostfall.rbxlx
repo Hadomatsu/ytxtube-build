@@ -33,23 +33,23 @@ end
 -- Meadows, played in order. value = flakes per frozen plant. goal = share frozen to advance.
 Config.Biomes = {
 	{ id = "clover", name = "Cloverdown", value = 1, goal = 0.95,
-		stem = Color3.fromRGB(62, 130, 58), head = Color3.fromRGB(245, 245, 255), accent = Color3.fromRGB(255, 190, 60),
-		ground = Color3.fromRGB(52, 74, 40), height = 2.2 },
+		stem = Color3.fromRGB(70, 148, 48), head = Color3.fromRGB(250, 247, 252), accent = Color3.fromRGB(255, 206, 120),
+		ground = Color3.fromRGB(70, 132, 40), height = 1.7 },
 	{ id = "poppy", name = "Redmere Poppies", value = 3, goal = 0.95,
-		stem = Color3.fromRGB(70, 118, 52), head = Color3.fromRGB(222, 48, 44), accent = Color3.fromRGB(40, 24, 30),
-		ground = Color3.fromRGB(70, 56, 36), height = 2.8 },
+		stem = Color3.fromRGB(74, 134, 46), head = Color3.fromRGB(230, 34, 28), accent = Color3.fromRGB(38, 24, 34),
+		ground = Color3.fromRGB(104, 136, 42), height = 1.9 },
 	{ id = "sunflower", name = "Goldenreach", value = 9, goal = 0.95,
-		stem = Color3.fromRGB(90, 130, 40), head = Color3.fromRGB(255, 200, 30), accent = Color3.fromRGB(96, 56, 24),
-		ground = Color3.fromRGB(84, 62, 34), height = 4.2 },
+		stem = Color3.fromRGB(70, 142, 46), head = Color3.fromRGB(255, 198, 24), accent = Color3.fromRGB(98, 50, 32),
+		ground = Color3.fromRGB(70, 132, 44), height = 2.5 },
 	{ id = "lavender", name = "Violet Hollow", value = 27, goal = 0.95,
-		stem = Color3.fromRGB(84, 120, 82), head = Color3.fromRGB(150, 108, 224), accent = Color3.fromRGB(226, 204, 255),
-		ground = Color3.fromRGB(54, 50, 66), height = 3.0 },
+		stem = Color3.fromRGB(70, 132, 54), head = Color3.fromRGB(164, 78, 238), accent = Color3.fromRGB(222, 176, 255),
+		ground = Color3.fromRGB(74, 134, 48), height = 2.1 },
 	{ id = "foxglove", name = "Foxglove Fen", value = 81, goal = 0.95,
-		stem = Color3.fromRGB(46, 108, 82), head = Color3.fromRGB(238, 112, 176), accent = Color3.fromRGB(255, 226, 238),
-		ground = Color3.fromRGB(36, 58, 52), height = 4.6 },
+		stem = Color3.fromRGB(72, 128, 50), head = Color3.fromRGB(246, 96, 156), accent = Color3.fromRGB(255, 184, 128),
+		ground = Color3.fromRGB(104, 142, 44), height = 2.8 },
 	{ id = "ember", name = "Emberbloom", value = 243, goal = 0.95,
-		stem = Color3.fromRGB(96, 70, 44), head = Color3.fromRGB(255, 120, 30), accent = Color3.fromRGB(255, 226, 90),
-		ground = Color3.fromRGB(52, 32, 28), height = 3.6 },
+		stem = Color3.fromRGB(78, 124, 44), head = Color3.fromRGB(255, 122, 26), accent = Color3.fromRGB(255, 230, 80),
+		ground = Color3.fromRGB(74, 112, 42), height = 1.9 },
 }
 
 -- Upgrade TREE, bought with flakes (flakes are spent). Play starts with clicking; "trail" later
@@ -2809,6 +2809,30 @@ function Build.wedge(parent: Instance, size: Vector3, cf: CFrame, color: Color3,
 	return p
 end
 
+-- A four sided pyramid standing on cf, its point straight up. Four corner wedges.
+function Build.pyramid(parent: Instance, cf: CFrame, width: number, height: number, depth: number, color: Color3, material: Enum.Material?): { BasePart }
+	local parts: { BasePart } = {}
+	for k = 0, 3 do
+		local w, d = width / 2, depth / 2
+		if k % 2 == 1 then w, d = d, w end
+		local p = Instance.new("CornerWedgePart")
+		setup(p, Vector3.new(w, height, d), cf * CFrame.Angles(0, k * math.pi / 2, 0) * CFrame.new(-w / 2, height / 2, d / 2), color, material)
+		p.Parent = parent
+		parts[k + 1] = p
+	end
+	return parts
+end
+
+-- A flat gable: a triangle seen from the front (Z), depth thick. Two wedges.
+function Build.gable(parent: Instance, cf: CFrame, width: number, height: number, depth: number, color: Color3, material: Enum.Material?): { BasePart }
+	local parts: { BasePart } = {}
+	for k, side in { -1, 1 } do
+		parts[k] = Build.wedge(parent, Vector3.new(depth, height, width / 2),
+			cf * CFrame.new(side * width / 4, height / 2, 0) * CFrame.Angles(0, -side * math.pi / 2, 0), color, material)
+	end
+	return parts
+end
+
 -- A flat round disc lying on the ground plane.
 function Build.disc(parent: Instance, at: Vector3, width: number, height: number, color: Color3, material: Enum.Material?): Part
 	return Build.part(parent, Vector3.new(height, width, width), CFrame.new(at) * CFrame.Angles(0, 0, math.pi / 2), color, material, "cylinder")
@@ -2841,18 +2865,505 @@ return Build
         </Item>
         <Item class="ModuleScript" referent="23">
           <Properties>
+            <string name="Name">CritterAnim</string>
+            <string name="Source"><![CDATA[--!strict
+-- Moves the fox and the owl by posing their parts in code, no uploaded animations needed.
+-- Parts are found by name: Body, Head, Tail, FootFL, FootFR, FootBL, FootBR, FootL, FootR, WingL, WingR.
+-- Missing parts are fine, and any other part simply moves along with the body.
+local Build = require(script.Parent.Build)
+
+export type Kind = "Fox" | "Owl"
+type State = "idle" | "walk" | "run" | "fly" | "hover"
+
+-- An offset (x right, y up, z back) and then a turn (rx nose up, ry left, rz right side up).
+type Move = { x: number, y: number, z: number, rx: number, ry: number, rz: number }
+
+export type Motion = {
+	kind: Kind,
+	seed: number,
+	time: number,
+	phase: number, -- the step or wing beat cycle
+	speed: number,
+	turn: number,
+	weights: { [State]: number },
+	pose: { [string]: Move },
+	pick: number?, -- seconds into picking up a snowflake
+	rest: number, -- seconds until the next one
+	still: number, -- seconds spent standing
+	airborne: boolean,
+	-- hold: 0 is lying free, 1 is in the mouth or the talons.
+	flake: { size: number, hold: number, spin: number },
+}
+
+type Piece = { part: BasePart, key: string, rest: CFrame }
+export type Rig = {
+	kind: Kind,
+	unit: number, -- studs per unit of the design below
+	joints: { [string]: Vector3 },
+	pieces: { Piece },
+	flake: Model?,
+	folded: boolean, -- the wings are modelled lying along the body, not spread
+	beak: Vector3, -- where an owl holds a snowflake when it stands
+}
+
+local CritterAnim = {}
+
+local PICK_TIME = 2.4
+local ICE = Color3.fromRGB(214, 238, 255)
+
+-- Where each part turns. at: in design units, for the built-in shapes. share: as a share of the
+-- part's size from its middle, for imported meshes, so any import scale works.
+type Joint = { at: { number }, share: { number } }
+local JOINTS: { [Kind]: { [string]: Joint } } = {
+	Fox = {
+		Body = { at = { 0, 0.9, 0 }, share = { 0.018, -0.231, 0.074 } },
+		Head = { at = { 0, 2.15, -0.15 }, share = { 0, -0.395, 0.188 } },
+		Tail = { at = { 0, 1.5, 1.15 }, share = { 0, -0.067, -0.374 } },
+		FootFL = { at = { -0.68, 0.42, -0.68 }, share = { 0, 0.34, 0 } },
+		FootFR = { at = { 0.68, 0.42, -0.68 }, share = { 0, 0.34, 0 } },
+		FootBL = { at = { -0.68, 0.42, 0.64 }, share = { 0, 0.34, 0 } },
+		FootBR = { at = { 0.68, 0.42, 0.64 }, share = { 0, 0.34, 0 } },
+	},
+	Owl = {
+		Body = { at = { 0, 0, 0 }, share = { 0, -0.096, -0.039 } },
+		Head = { at = { 0, 0.5, 0 }, share = { 0, -0.4, 0 } },
+		Tail = { at = { 0, -0.75, 0.7 }, share = { 0, 0.4, -0.4 } },
+		WingL = { at = { -0.8, 0.28, 0.1 }, share = { 0.412, 0.052, -0.045 } },
+		WingR = { at = { 0.8, 0.28, 0.1 }, share = { -0.412, 0.052, -0.045 } },
+		FootL = { at = { -0.4, -1.15, -0.12 }, share = { 0, 0.218, 0.199 } },
+		FootR = { at = { 0.4, -1.15, -0.12 }, share = { 0, 0.218, 0.199 } },
+	},
+}
+-- The same for wings modelled lying along the body. The right one; the left is its mirror image.
+local FOLDED_WING = { 0.127, 0.328, -0.194 }
+-- How spread wings are turned to rest along the body.
+local FOLD_UP, FOLD_BACK = -0.35, 1.25
+local BODY_HEIGHT: { [Kind]: number } = { Fox = 2.6, Owl = 3.68 }
+-- The point the whole animal tips about.
+local CENTRE: { [Kind]: number } = { Fox = 1, Owl = 0 }
+
+-- Moves that ride on another part's move. Everything rides on Root.
+local ON_BODY: { [string]: boolean } = { Head = true, Tail = true, WingL = true, WingR = true }
+
+local STATES: { State } = { "idle", "walk", "run", "fly", "hover" }
+local KEYS = { "Root", "Body", "Head", "Tail", "WingL", "WingR", "FootL", "FootR", "FootFL", "FootFR", "FootBL", "FootBR" }
+
+local sin, cos, max, min, exp = math.sin, math.cos, math.max, math.min, math.exp
+
+---------------------------------------------------------------------------------------------------
+-- Motion: plain numbers only
+---------------------------------------------------------------------------------------------------
+
+local function smooth(x: number): number
+	x = max(0, min(1, x))
+	return x * x * (3 - 2 * x)
+end
+
+-- Rises from 0 to 1 between a and b, and falls again between c and d.
+local function during(t: number, a: number, b: number, c: number, d: number): number
+	return smooth((t - a) / (b - a)) * (1 - smooth((t - c) / (d - c)))
+end
+
+local function chance(x: number): number
+	return (sin(x * 127.1 + 311.7) * 43758.5453) % 1
+end
+
+-- Looks somewhere new every few seconds, with a quick turn and a long hold. -1 to 1.
+local function glance(t: number, seed: number, every: number): number
+	local n = t // every
+	local from = if chance(n - 1 + seed) < 0.3 then 0 else chance(n - 1 + seed * 2) * 2 - 1
+	local to = if chance(n + seed) < 0.3 then 0 else chance(n + seed * 2) * 2 - 1
+	return from + (to - from) * smooth((t % every) / 0.35)
+end
+
+local function add(m: Motion, key: string, w: number, x: number, y: number, z: number, rx: number, ry: number, rz: number)
+	local p = m.pose[key]
+	p.x += w * x
+	p.y += w * y
+	p.z += w * z
+	p.rx += w * rx
+	p.ry += w * ry
+	p.rz += w * rz
+end
+
+local function wings(m: Motion, w: number, up: number, back: number, twist: number)
+	add(m, "WingR", w, 0, 0, 0, twist, -back, up)
+	add(m, "WingL", w, 0, 0, 0, twist, back, -up)
+end
+
+type Pose = (Motion, number) -> ()
+
+local function foxStep(m: Motion, w: number, key: string, p: number, reach: number, lift: number)
+	add(m, key, w, 0, max(0, sin(p)) * lift, cos(p) * reach, max(0, sin(p)) * -0.35, 0, 0)
+end
+
+local FOX: { [State]: Pose } = {
+	idle = function(m, w)
+		local t = m.time
+		local breath = sin(t * 2.2)
+		local look = glance(t, m.seed, 2.3)
+		local tilt = glance(t, m.seed + 5, 3.7)
+		add(m, "Body", w, 0, 0.03 + 0.03 * breath, 0, 0.012 * breath, 0, 0)
+		add(m, "Head", w, 0, 0.02 * sin(t * 2.2 - 0.6), 0, 0.05 * tilt, 0.45 * look, 0.16 * tilt)
+		add(m, "Tail", w, 0, 0, 0, 0.05 * sin(t * 1.7), 0.3 * sin(t * 2.6), 0)
+	end,
+	walk = function(m, w)
+		local p = m.phase
+		add(m, "Body", w, 0, 0.05 + 0.05 * cos(p * 2), 0, 0.02 * sin(p * 2), 0.05 * cos(p), 0.06 * sin(p))
+		add(m, "Head", w, 0, 0, 0, 0.05 * sin(p * 2 - 0.7), -0.04 * cos(p), -0.05 * sin(p))
+		add(m, "Tail", w, 0, 0, 0, 0.06 * sin(p * 2 - 1), 0.22 * sin(p - 0.8), 0)
+		foxStep(m, w, "FootFL", p, 0.24, 0.2)
+		foxStep(m, w, "FootBR", p, 0.24, 0.2)
+		foxStep(m, w, "FootFR", p + math.pi, 0.24, 0.2)
+		foxStep(m, w, "FootBL", p + math.pi, 0.24, 0.2)
+	end,
+	run = function(m, w)
+		local p = m.phase
+		-- Off the ground in the first half of the cycle, gathering for the next bound in the second.
+		local air, land = max(0, sin(p)), max(0, -sin(p))
+		add(m, "Root", w, 0, 0.75 * air, 0, 0.17 * cos(p), 0, 0)
+		add(m, "Body", w, 0, -0.1 * land, 0, 0, 0, 0)
+		add(m, "Head", w, 0, 0.05 * sin(p - 0.9), -0.05, -0.11 * cos(p - 0.5) + 0.02, 0, 0)
+		add(m, "Tail", w, 0, 0, 0, 0.32 * cos(p - 0.7) - 0.08, 0.1 * sin(p * 0.5), 0)
+		for _, side in { "L", "R" } do
+			add(m, "FootF" .. side, w, 0, 0.08 * air, 0.36 * cos(p + 0.35) - 0.06, 0.45 * air, 0, 0)
+			add(m, "FootB" .. side, w, 0, 0.04 * air, 0.36 * cos(p - 0.7) + 0.06, -0.6 * air, 0, 0)
+		end
+	end,
+	-- Never sent by the server today; a stretched glide in case a fox is ever off the ground.
+	fly = function(m, w)
+		local t = m.time
+		add(m, "Root", w, 0, 0.1 * sin(t * 3), 0, 0.06 * sin(t * 3 + 1), 0, 0.05 * sin(t * 2.3))
+		add(m, "Head", w, 0, 0, 0, 0.1, 0, 0)
+		add(m, "Tail", w, 0, 0, 0, -0.15 + 0.1 * sin(t * 7), 0.12 * sin(t * 5), 0)
+		for _, side in { "L", "R" } do
+			add(m, "FootF" .. side, w, 0, 0.05, -0.32, 0.8, 0, 0)
+			add(m, "FootB" .. side, w, 0, 0.05, 0.32, -0.9, 0, 0)
+		end
+	end,
+}
+FOX.hover = FOX.fly
+
+local OWL: { [State]: Pose } = {
+	-- Standing, wings folded along the sides.
+	idle = function(m, w)
+		local t = m.time
+		local breath = sin(t * 2)
+		local look, tilt = glance(t, m.seed, 2.1), glance(t, m.seed + 5, 3.3)
+		add(m, "Body", w, 0, 0.03 * breath, 0, 0.015 * breath, 0.5 * look, 0.14 * tilt)
+		wings(m, w, FOLD_UP + 0.03 * breath, FOLD_BACK, 0)
+	end,
+	walk = function(m, w)
+		local p = m.phase
+		add(m, "Body", w, 0, 0.05 * cos(p * 2) + 0.05, 0, -0.04, 0.1 * cos(p), 0.13 * sin(p))
+		wings(m, w, -0.3 + 0.07 * sin(p * 2), 1.15, 0)
+		add(m, "FootL", w, 0, 0.2 * max(0, sin(p)), 0.18 * cos(p), 0.3 * max(0, sin(p)), 0, 0)
+		add(m, "FootR", w, 0, 0.2 * max(0, -sin(p)), -0.18 * cos(p), 0.3 * max(0, -sin(p)), 0, 0)
+	end,
+	-- A hurried scurry with the wings half out for balance.
+	run = function(m, w)
+		local p = m.phase
+		add(m, "Root", w, 0, 0.16 * math.abs(sin(p)), 0, 0, 0, 0)
+		add(m, "Body", w, 0, 0, 0, -0.22, 0.08 * cos(p), 0.12 * sin(p))
+		wings(m, w, -0.1 + 0.28 * sin(p * 2), 0.45, 0)
+		add(m, "FootL", w, 0, 0.24 * max(0, sin(p)), 0.3 * cos(p), 0.4 * max(0, sin(p)), 0, 0)
+		add(m, "FootR", w, 0, 0.24 * max(0, -sin(p)), -0.3 * cos(p), 0.4 * max(0, -sin(p)), 0, 0)
+	end,
+	-- A few strong beats, then a glide.
+	fly = function(m, w)
+		local p, t = m.phase, m.time
+		local beat = during((t + m.seed) % 3.4, 0, 0.35, 2, 2.5)
+		add(m, "Root", w, 0, -0.2 * beat * sin(p) + 0.12 * sin(t * 1.3), 0, -0.42, 0, 0)
+		add(m, "Body", w, 0, 0, 0, 0.05 * beat * cos(p), 0, 0)
+		wings(m, w, beat * (0.12 + 0.62 * sin(p)) + (1 - beat) * (0.2 + 0.03 * sin(t * 5)), 0.12, beat * -0.28 * cos(p))
+		for _, side in { "L", "R" } do
+			add(m, "Foot" .. side, w, 0, 0.04, 0.12, -0.85, 0, 0)
+		end
+	end,
+	-- Upright on the spot in the air, feet dangling.
+	hover = function(m, w)
+		local p, t = m.phase, m.time
+		add(m, "Root", w, 0.1 * sin(t * 1.1), -0.13 * sin(p) + 0.15 * sin(t * 1.7), 0, 0.1, 0, 0.04 * sin(t * 1.1))
+		add(m, "Body", w, 0, 0, 0, 0, 0.3 * glance(t, m.seed, 2.4), 0)
+		wings(m, w, 0.1 + 0.5 * sin(p), 0.1, -0.22 * cos(p))
+		add(m, "FootL", w, 0, 0, 0, -0.3 + 0.12 * sin(t * 3), 0, 0)
+		add(m, "FootR", w, 0, 0, 0, -0.3 + 0.12 * sin(t * 3 + 1), 0, 0)
+	end,
+}
+
+-- A snowflake appears, is taken, and the animal does a happy wiggle. Goes on top of the pose.
+local function pickUp(m: Motion, t: number, strength: number)
+	local dip = during(t, 0, 0.45, 0.65, 1) * strength
+	local joy = during(t, 1, 1.15, 1.9, 2.2) * strength
+	local wiggle = sin((t - 1) * 19)
+	m.flake.size = during(t, 0.05, 0.35, 1.95, 2.3)
+	m.flake.hold = smooth((t - 0.45) / 0.3)
+	m.flake.spin = t * 2.4 * (1 - smooth((t - 0.45) / 0.3)) + 1.2 * m.flake.hold
+	if m.kind == "Fox" then
+		add(m, "Body", dip, 0, 0, -0.12, -0.24, 0, 0)
+		add(m, "Head", dip, 0, -0.06, -0.12, -0.32, 0, 0)
+		add(m, "Tail", dip, 0, 0, 0, -0.3, 0, 0)
+		add(m, "Body", joy, 0, 0.07 * math.abs(wiggle), 0, 0.04, 0.05 * wiggle, 0.07 * wiggle)
+		add(m, "Head", joy, 0, 0, 0, 0.14, 0, -0.12 * wiggle)
+		add(m, "Tail", joy, 0, 0, 0, -0.12, 0.5 * wiggle, 0)
+	elseif m.airborne then
+		add(m, "Root", dip, 0, -0.45, 0, 0.12, 0, 0)
+		wings(m, dip, 0.25, 0, 0)
+		for _, side in { "L", "R" } do
+			add(m, "Foot" .. side, dip + joy, 0, -0.05, -0.05, 0.25, 0, 0)
+		end
+		add(m, "Root", joy, 0, 0.1, 0, 0, 0, 0.1 * wiggle)
+	else
+		add(m, "Body", dip, 0, -0.1, -0.1, -0.55, 0, 0)
+		wings(m, dip, 0.3, 0, 0)
+		add(m, "Body", joy, 0, 0.06 * math.abs(wiggle), 0, 0.08, 0, 0.09 * wiggle)
+		wings(m, joy, 0.3 + 0.2 * wiggle, -0.6, 0)
+	end
+end
+
+function CritterAnim.motion(kind: Kind, seed: number): Motion
+	local pose: { [string]: Move } = {}
+	for _, key in KEYS do
+		pose[key] = { x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0 }
+	end
+	return {
+		kind = kind,
+		seed = seed,
+		time = seed * 1.7,
+		phase = seed,
+		speed = 0,
+		turn = 0,
+		weights = { idle = 1, walk = 0, run = 0, fly = 0, hover = 0 },
+		pose = pose,
+		pick = nil,
+		rest = 2 + chance(seed) * 4,
+		still = 0,
+		airborne = false,
+		flake = { size = 0, hold = 0, spin = 0 },
+	}
+end
+
+-- speed in studs a second over the ground, turn in radians a second (left is positive).
+function CritterAnim.step(m: Motion, dt: number, speed: number, turn: number, airborne: boolean)
+	local ease = 1 - exp(-7 * dt)
+	m.time += dt
+	m.speed += (speed - m.speed) * ease
+	m.turn += (turn - m.turn) * (1 - exp(-4 * dt))
+	m.airborne = airborne
+
+	local state: State
+	if airborne then
+		state = if m.speed > 4 then "fly" else "hover"
+	else
+		state = if m.speed > 8 then "run" elseif m.speed > 0.6 then "walk" else "idle"
+	end
+	local w = m.weights
+	for _, name in STATES do
+		w[name] += ((if name == state then 1 else 0) - w[name]) * ease
+	end
+	local pace = min(m.speed, 24)
+	m.phase += dt * (w.walk * (5 + 0.8 * pace) + w.run * (9 + 0.4 * pace) + w.fly * 11 + w.hover * 10)
+
+	for _, key in KEYS do
+		local p = m.pose[key]
+		p.x, p.y, p.z, p.rx, p.ry, p.rz = 0, 0, 0, 0, 0, 0
+	end
+	local poses = if m.kind == "Fox" then FOX else OWL
+	for _, name in STATES do
+		if w[name] > 0.002 then poses[name](m, w[name]) end
+	end
+
+	-- Lean into turns: a little on foot, a lot in the air.
+	local lean = max(-1, min(1, m.turn * 0.4)) * min(1, m.speed / 6)
+	add(m, "Root", lean, 0, 0, 0, 0, 0, if airborne then 0.6 else 0.14)
+	add(m, "Head", lean, 0, 0, 0, 0, 0.25, 0)
+	add(m, "Tail", lean, 0, 0, 0, 0, 0.3, 0)
+
+	-- Pick something up soon after stopping, or now and then along the way.
+	m.rest -= dt
+	m.still = if m.speed < 0.6 then m.still + dt else 0
+	if not m.pick and (m.rest <= 0 or (m.still > 0.8 and m.rest < 4)) then
+		m.pick = 0
+		m.rest = 8 + 5 * chance(m.time)
+	end
+	m.flake.size = 0
+	local pick = m.pick
+	if pick then
+		pickUp(m, pick, 1 - 0.45 * min(1, m.speed / 8))
+		pick += dt
+		m.pick = if pick < PICK_TIME then pick else nil
+	end
+end
+
+---------------------------------------------------------------------------------------------------
+-- Rig: the parts in the world
+---------------------------------------------------------------------------------------------------
+
+local function vector(v: { number }): Vector3
+	return Vector3.new(v[1], v[2], v[3])
+end
+
+-- model: an imported mesh model, or (builtIn) shapes placed around the origin, named after the part
+-- they move with. Models face -Z.
+function CritterAnim.rig(kind: Kind, model: Model, builtIn: boolean): Rig
+	local joints: { [string]: Vector3 } = {}
+	local pieces: { Piece } = {}
+	local parts: { BasePart } = {}
+	local body: BasePart?
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored, d.CanCollide = true, false
+			table.insert(parts, d)
+			if d.Name == "Body" or not body then body = d end
+		end
+	end
+	for key, joint in JOINTS[kind] do
+		joints[key] = vector(joint.at)
+	end
+	local origin, unit = CFrame.new(), 1
+	if body and not builtIn then
+		if body.Name == "Body" then unit = body.Size.Y / BODY_HEIGHT[kind] end
+		origin = body.CFrame * CFrame.new(body.Size * vector(JOINTS[kind].Body.share))
+		if kind == "Fox" then
+			-- The fox stands on the ground, so its origin is under its feet.
+			local low = math.huge
+			for _, part in parts do
+				low = min(low, origin:ToObjectSpace(part.CFrame).Y - part.Size.Y / 2)
+			end
+			origin *= CFrame.new(0, low, 0)
+		end
+	end
+	local folded, beak = false, Vector3.new(0, -0.02, -1.5) * unit
+	for _, part in parts do
+		local joint = JOINTS[kind][part.Name]
+		local rest = origin:ToObjectSpace(part.CFrame)
+		if joint and not builtIn then
+			local share = vector(joint.share)
+			if (part.Name == "WingL" or part.Name == "WingR") and part.Size.Z > part.Size.X then
+				folded = true
+				share = Vector3.new(if part.Name == "WingL" then FOLDED_WING[1] else -FOLDED_WING[1], FOLDED_WING[2], FOLDED_WING[3])
+			end
+			joints[part.Name] = rest * (part.Size * share)
+		end
+		table.insert(pieces, { part = part, key = if joint then part.Name else "Body", rest = rest })
+	end
+	if folded and body then
+		beak = Vector3.new(0, 0.5 * unit, origin:ToObjectSpace(body.CFrame).Z - body.Size.Z / 2 - 0.2 * unit)
+	end
+	return { kind = kind, unit = unit, joints = joints, pieces = pieces, flake = nil, folded = folded, beak = beak }
+end
+
+local function moved(rig: Rig, move: Move, joint: Vector3): CFrame
+	return CFrame.new(joint + Vector3.new(move.x, move.y, move.z) * rig.unit)
+		* CFrame.Angles(move.rx, move.ry, move.rz)
+		* CFrame.new(-joint)
+end
+
+-- Swings a folded wing out to the side, where the poses above expect it, and back in at rest.
+local function unfolded(rig: Rig, m: Motion, key: string): CFrame
+	local side = if key == "WingR" then 1 else -1
+	local move, joint = m.pose[key], rig.joints[key]
+	local shut = m.weights.idle + m.weights.walk
+	local out = Vector3.new(side * 0.3 * (1 - shut) * rig.unit, 0, 0)
+	return CFrame.new(joint + out)
+		* CFrame.Angles(move.rx, move.ry - side * (math.pi / 2 - FOLD_BACK) * shut, move.rz - side * FOLD_UP * shut)
+		* CFrame.Angles(0, side * math.pi / 2, 0)
+		* CFrame.new(-joint)
+end
+
+-- Every arm of the flake: a long bar and a little V near its tip. { along, across, length, tilt }
+local ARM = { { 0.24, 0, 0.48, 0 }, { 0.36, 0.06, 0.18, 0.9 }, { 0.36, -0.06, 0.18, -0.9 } }
+
+local function makeFlake(parent: Instance): Model
+	local model = Instance.new("Model")
+	model.Name = "Snowflake"
+	for _ = 1, 6 * #ARM do
+		Build.part(model, Vector3.one, CFrame.new(), ICE, Enum.Material.Neon)
+	end
+	model.Parent = parent
+	return model
+end
+
+local function placeFlake(flake: Model, at: CFrame, size: number)
+	for i, part in flake:GetChildren() do
+		local bar = ARM[(i - 1) % #ARM + 1]
+		local arm = CFrame.Angles(0, 0, (i - 1) // #ARM * math.pi / 3)
+		local p = part :: BasePart
+		p.Size = Vector3.new(bar[3], 0.075, 0.075) * size
+		p.CFrame = at * arm * CFrame.new(bar[1] * size, bar[2] * size, 0) * CFrame.Angles(0, 0, bar[4])
+	end
+end
+
+-- Puts every part where the motion says. root: where the animal stands and which way it looks.
+function CritterAnim.apply(rig: Rig, m: Motion, root: CFrame)
+	local pose, unit = m.pose, rig.unit
+	local whole = root * moved(rig, pose.Root, Vector3.new(0, CENTRE[rig.kind] * unit, 0))
+	local body = whole * moved(rig, pose.Body, rig.joints.Body)
+	local frames: { [string]: CFrame } = { Body = body }
+	for _, piece in rig.pieces do
+		local key = piece.key
+		local frame = frames[key]
+		if not frame then
+			if rig.folded and (key == "WingL" or key == "WingR") then
+				frame = body * unfolded(rig, m, key)
+			else
+				frame = (if ON_BODY[key] then body else whole) * moved(rig, pose[key], rig.joints[key])
+			end
+			frames[key] = frame
+		end
+		piece.part.CFrame = frame * piece.rest
+	end
+
+	if m.flake.size > 0.01 then
+		local free: CFrame, held: CFrame
+		if rig.kind == "Fox" then
+			free = root * CFrame.new(0, 0.45 * unit, -2.5 * unit)
+			held = (frames.Head or body) * CFrame.new(0, 2.08 * unit, -2.2 * unit)
+		elseif m.airborne then
+			free = root * CFrame.new(0, -3.4 * unit, -0.4 * unit)
+			held = whole * CFrame.new(0, -1.85 * unit, -0.5 * unit)
+		else
+			free = root * CFrame.new(0, -1.1 * unit, -1.9 * unit)
+			held = body * CFrame.new(rig.beak)
+		end
+		local flake = rig.flake or makeFlake(rig.pieces[1].part.Parent :: Instance)
+		rig.flake = flake
+		placeFlake(flake, free:Lerp(held, m.flake.hold) * CFrame.Angles(0, 0, m.flake.spin), m.flake.size * unit * 0.8)
+	elseif rig.flake then
+		rig.flake:Destroy()
+		rig.flake = nil
+	end
+end
+
+return CritterAnim
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="24">
+          <Properties>
             <string name="Name">Critters</string>
             <string name="Source"><![CDATA[--!strict
 -- Foxes and owls follow server positions smoothly. Uses imported meshes if present.
+-- CritterAnim does the walking, flying and so on.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local Build = require(script.Parent.Build)
+local CritterAnim = require(script.Parent.CritterAnim)
 
 local WHITE = Color3.fromRGB(225, 242, 255)
 local BLUE = Color3.fromRGB(120, 190, 255)
 local DARK = Color3.fromRGB(30, 40, 60)
 
-type Critter = { model: Model, pos: Vector3, goal: Vector3, look: Vector3, wings: { BasePart } }
+type Critter = {
+	model: Model,
+	rig: CritterAnim.Rig,
+	motion: CritterAnim.Motion,
+	pos: Vector3,
+	goal: Vector3,
+	yaw: number,
+}
+
+local AIRBORNE = 2 -- studs above the ground
 
 local Critters = {}
 local folder = Instance.new("Folder")
@@ -2861,66 +3372,62 @@ folder.Parent = Workspace
 local foxes: { Critter } = {}
 local owls: { Critter } = {}
 
--- Models face -Z (Roblox forward).
-local function piece(m: Model, size: Vector3, at: Vector3, color: Color3, material: Enum.Material?): BasePart
-	return Build.part(m, size, CFrame.new(at), color, material, "ball")
+-- Models face -Z (Roblox forward). name: the part of the animal this shape moves with.
+local function piece(m: Model, name: string, size: Vector3, at: Vector3, color: Color3, material: Enum.Material?)
+	Build.part(m, size, CFrame.new(at), color, material, "ball").Name = name
 end
 
-local function make(kind: string): Critter
-	local m = Instance.new("Model")
-	local wings: { BasePart } = {}
+local function make(kind: CritterAnim.Kind, seed: number, at: Vector3): Critter
+	local m: Model
 	local imported = ReplicatedStorage:FindFirstChild("Models")
 	local mesh = imported and imported:FindFirstChild(kind)
 	if mesh then
-		m:Destroy()
 		m = (mesh :: Model):Clone()
-		for _, d in m:GetDescendants() do
-			if d:IsA("BasePart") then d.Anchored, d.CanCollide = true, false end
-		end
+	else
+		m = Instance.new("Model")
+	end
+	if mesh then
+		-- Nothing to build.
 	elseif kind == "Fox" then
-		m.PrimaryPart = piece(m, Vector3.new(1.5, 1.4, 2.8), Vector3.new(0, 1.3, 0), WHITE) :: BasePart
-		piece(m, Vector3.new(1.3, 1.2, 1.3), Vector3.new(0, 2.1, -1.5), WHITE)
-		piece(m, Vector3.new(0.6, 0.5, 0.9), Vector3.new(0, 1.9, -2.2), WHITE)
-		piece(m, Vector3.new(0.2, 0.2, 0.2), Vector3.new(0, 2, -2.65), DARK)
+		piece(m, "Body", Vector3.new(1.5, 1.4, 2.8), Vector3.new(0, 1.3, 0), WHITE)
+		piece(m, "Head", Vector3.new(1.3, 1.2, 1.3), Vector3.new(0, 2.1, -1.5), WHITE)
+		piece(m, "Head", Vector3.new(0.6, 0.5, 0.9), Vector3.new(0, 1.9, -2.2), WHITE)
+		piece(m, "Head", Vector3.new(0.2, 0.2, 0.2), Vector3.new(0, 2, -2.65), DARK)
 		for _, s in { -1, 1 } do
-			piece(m, Vector3.new(0.35, 0.9, 0.25), Vector3.new(s * 0.4, 2.85, -1.4), BLUE)
-			piece(m, Vector3.new(0.2, 0.2, 0.15), Vector3.new(s * 0.32, 2.3, -2.08), BLUE, Enum.Material.Neon)
+			piece(m, "Head", Vector3.new(0.35, 0.9, 0.25), Vector3.new(s * 0.4, 2.85, -1.4), BLUE)
+			piece(m, "Head", Vector3.new(0.2, 0.2, 0.15), Vector3.new(s * 0.32, 2.3, -2.08), BLUE, Enum.Material.Neon)
 			for _, z in { -0.8, 0.8 } do
-				piece(m, Vector3.new(0.35, 1.2, 0.35), Vector3.new(s * 0.45, 0.6, z), BLUE)
+				local name = "Foot" .. (if z < 0 then "F" else "B") .. (if s < 0 then "L" else "R")
+				piece(m, name, Vector3.new(0.35, 1.2, 0.35), Vector3.new(s * 0.45, 0.6, z), BLUE)
 			end
 		end
-		piece(m, Vector3.new(1, 1, 2.2), Vector3.new(0, 1.9, 2), WHITE)
-		piece(m, Vector3.new(0.7, 0.7, 0.9), Vector3.new(0, 2.3, 3.1), BLUE)
+		piece(m, "Tail", Vector3.new(1, 1, 2.2), Vector3.new(0, 1.9, 2), WHITE)
+		piece(m, "Tail", Vector3.new(0.7, 0.7, 0.9), Vector3.new(0, 2.3, 3.1), BLUE)
 	else
-		m.PrimaryPart = piece(m, Vector3.new(1.8, 2.3, 1.7), Vector3.zero, WHITE) :: BasePart
-		piece(m, Vector3.new(1.6, 1.4, 1.4), Vector3.new(0, 1.3, -0.2), WHITE)
+		piece(m, "Body", Vector3.new(1.8, 2.3, 1.7), Vector3.zero, WHITE)
+		piece(m, "Body", Vector3.new(1.6, 1.4, 1.4), Vector3.new(0, 1.3, -0.2), WHITE)
 		for _, s in { -1, 1 } do
-			piece(m, Vector3.new(0.45, 0.45, 0.2), Vector3.new(s * 0.33, 1.4, -0.85), Color3.fromRGB(255, 190, 60), Enum.Material.Neon)
-			local w = piece(m, Vector3.new(2.8, 0.25, 1.3), Vector3.new(s * 2, 0.3, 0), BLUE)
-			w:SetAttribute("Side", s)
-			table.insert(wings, w)
+			piece(m, "Body", Vector3.new(0.45, 0.45, 0.2), Vector3.new(s * 0.33, 1.4, -0.85), Color3.fromRGB(255, 190, 60), Enum.Material.Neon)
+			piece(m, if s < 0 then "WingL" else "WingR", Vector3.new(2.8, 0.25, 1.3), Vector3.new(s * 2, 0.3, 0), BLUE)
+			piece(m, if s < 0 then "FootL" else "FootR", Vector3.new(0.3, 0.3, 0.5), Vector3.new(s * 0.4, -1.15, -0.2), DARK)
 		end
-		piece(m, Vector3.new(0.3, 0.45, 0.4), Vector3.new(0, 1.15, -0.95), DARK)
+		piece(m, "Body", Vector3.new(0.3, 0.45, 0.4), Vector3.new(0, 1.15, -0.95), DARK)
 	end
 	m.Name = kind
 	m.Parent = folder
-	-- Imported meshes may carry separate wings: remember where they sit so they can flap.
-	for _, d in m:GetDescendants() do
-		if mesh and d:IsA("BasePart") and (d.Name == "WingL" or d.Name == "WingR") then
-			d:SetAttribute("Side", if d.Name == "WingR" then 1 else -1)
-			d:SetAttribute("Rest", m:GetPivot():ToObjectSpace(d.CFrame))
-			table.insert(wings, d)
-		end
-	end
-	return { model = m, pos = Vector3.zero, goal = Vector3.zero, look = Vector3.new(0, 0, -1), wings = wings }
+	return {
+		model = m,
+		rig = CritterAnim.rig(kind, m, mesh == nil),
+		motion = CritterAnim.motion(kind, seed),
+		pos = at,
+		goal = at,
+		yaw = 0,
+	}
 end
 
-local function sync(list: { Critter }, positions: { Vector3 }, kind: string)
+local function sync(list: { Critter }, positions: { Vector3 }, kind: CritterAnim.Kind)
 	for i, p in positions do
-		if not list[i] then
-			list[i] = make(kind)
-			list[i].pos = p
-		end
+		if not list[i] then list[i] = make(kind, i + (if kind == "Owl" then 0.5 else 0), p) end
 		list[i].goal = p
 	end
 	while #list > #positions do
@@ -2933,36 +3440,24 @@ function Critters.set(data: { foxes: { Vector3 }, owls: { Vector3 } })
 	sync(owls, data.owls, "Owl")
 end
 
-function Critters.update(dt: number, clock: number)
+function Critters.update(dt: number, _clock: number)
+	if dt <= 0 then return end
 	for _, list in { foxes, owls } do
-		for i, c in list do
-			local prev = c.pos
-			c.pos = c.pos:Lerp(c.goal, math.min(1, dt * 10))
-			local flat = (c.goal - prev) * Vector3.new(1, 0, 1)
-			if flat.Magnitude > 0.05 then c.look = c.look:Lerp(flat.Unit, math.min(1, dt * 8)) end
-			local bob = if list == foxes then math.abs(math.sin(clock * 9 + i)) * 0.7 else math.sin(clock * 2 + i)
-			local at = c.pos + Vector3.new(0, bob, 0)
-			local root = CFrame.lookAt(at, at + c.look)
-			if c.model.PrimaryPart then
-				local old = c.model:GetPivot()
-				local pivotPart = c.model.PrimaryPart :: BasePart
-				local offset = pivotPart.CFrame:ToObjectSpace(old)
-				c.model:PivotTo(root * offset)
-			else
-				c.model:PivotTo(root)
+		for _, c in list do
+			local from = c.pos
+			c.pos = from:Lerp(c.goal, math.min(1, dt * 10))
+			local way = (c.pos - from) * Vector3.new(1, 0, 1)
+			local speed = way.Magnitude / dt
+			local turn = 0
+			if speed > 0.5 then
+				-- The short way round to the direction of travel.
+				local left = (math.atan2(-way.X, -way.Z) - c.yaw + math.pi) % (2 * math.pi) - math.pi
+				local step = left * math.min(1, dt * 7)
+				c.yaw += step
+				turn = step / dt
 			end
-			for _, w in c.wings do
-				local s = w:GetAttribute("Side") :: number
-				local flap = CFrame.Angles(0, 0, s * math.sin(clock * 9 + i) * 0.6)
-				local rest = w:GetAttribute("Rest")
-				if rest then
-					-- Turn about the shoulder, half a wing width in from the wing's centre.
-					local shoulder = CFrame.new((rest :: CFrame).Position - Vector3.new(s * w.Size.X / 2, -w.Size.Y / 4, 0))
-					w.CFrame = root * shoulder * flap * shoulder:Inverse() * (rest :: CFrame)
-				else
-					w.CFrame = root * CFrame.new(0, 0.3, 0) * flap * CFrame.new(s * 2, 0, 0)
-				end
-			end
+			CritterAnim.step(c.motion, dt, speed, turn, c.pos.Y > AIRBORNE)
+			CritterAnim.apply(c.rig, c.motion, CFrame.new(c.pos) * CFrame.Angles(0, c.yaw, 0))
 		end
 	end
 end
@@ -2971,7 +3466,7 @@ return Critters
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="24">
+        <Item class="ModuleScript" referent="25">
           <Properties>
             <string name="Name">Effects</string>
             <string name="Source"><![CDATA[--!strict
@@ -3005,7 +3500,7 @@ end
 
 -- Reused spots that puff glitter and cold mist.
 local pool: { { part: Part, glitter: ParticleEmitter, mist: ParticleEmitter } } = {}
-for i = 1, if PHONE then 12 else 24 do
+for i = 1, if PHONE then 10 else 16 do
 	local part = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, -50, 0), Color3.new(1, 1, 1))
 	part.Transparency = 1
 	local glitter = emitter(part, "rbxasset://textures/particles/sparkles_main.dds", NumberRange.new(0.4, 1), NumberRange.new(3, 8))
@@ -3027,7 +3522,7 @@ type Shard = { part: Part, at: Vector3, speed: Vector3, spin: CFrame, turn: CFra
 local PARKED = CFrame.new(0, -50, 0)
 local shards: { Shard } = {}
 local liveShards = 0
-for i = 1, if PHONE then 40 else 90 do
+for i = 1, if PHONE then 30 else 54 do
 	local size = Vector3.new(0.1, 0.3 + i % 4 * 0.1, 0.16 + i % 3 * 0.05)
 	local part = Build.part(folder, size, PARKED, ICE:Lerp(Color3.new(1, 1, 1), i % 3 / 3), Enum.Material.Ice)
 	part.Shape = Enum.PartType.Wedge
@@ -3176,19 +3671,1147 @@ return Effects
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="25">
+        <Item class="Folder" referent="26">
+          <Properties>
+            <string name="Name">Landmarks</string>
+          </Properties>
+          <Item class="ModuleScript" referent="27">
+            <Properties>
+              <string name="Name">Arch</string>
+              <string name="Source"><![CDATA[--!strict
+-- Redmere: a broken stone arch on a rise, with a bronze bell on a wooden beam.
+-- Ivy climbs the left pillar, snow lies on the ruined right one.
+local M = Enum.Material
+local V = Vector3.new
+local rgb = Color3.fromRGB
+
+type Kit = {
+	block: (Vector3, CFrame, Color3, Enum.Material, number, string?) -> BasePart,
+	pole: (Vector3, Vector3, number, Color3, Enum.Material, number) -> BasePart,
+	glow: (Vector3, Vector3, Color3, number, number?) -> BasePart,
+	mover: (CFrame, { BasePart }, (number, number, number, number) -> number) -> (),
+	SNOW: Color3, STONE: Color3, BARK: Color3,
+	[string]: any,
+}
+
+local GRASS = rgb(132, 146, 48)
+local IVY = { rgb(96, 142, 40), rgb(74, 114, 36), rgb(120, 160, 52) }
+local POPPY = rgb(222, 40, 32)
+local BRONZE = rgb(206, 138, 48)
+
+return function(at: Vector3, kit: Kit)
+	local rng = Random.new(12)
+	local block, pole = kit.block, kit.pole
+	local SMOOTH = M.SmoothPlastic
+	local FLOOR = 5 -- top of the rise
+	local SPRING = 44 -- where the pillars end and the arch begins
+	local REACH = 20 -- half the distance between the pillars' middles
+
+	local function stone(x: number, y: number, z: number, size: Vector3, turn: number?)
+		local color = kit.STONE:Lerp(rgb(186, 164, 158), rng:NextNumber(0.4, 1)):Lerp(Color3.new(0, 0, 0), rng:NextNumber(0, 0.1))
+		-- Uneven depths keep the joints visible.
+		block(size + V(0, 0, rng:NextNumber(0, 1)), CFrame.new(at + V(x, y, z)) * CFrame.Angles(0, rng:NextNumber(-0.035, 0.035), turn or 0),
+			color, SMOOTH, 0.66 - y * 0.002 - (if x > 0 then 0.08 else 0))
+	end
+	-- Snow with a thick rounded edge, lying on something whose top is at y.
+	local function snow(x: number, y: number, z: number, w: number, d: number, turn: number?)
+		local cf = CFrame.new(at + V(x, y, z)) * CFrame.Angles(0, 0, turn or 0)
+		block(V(w + 1.4, 1.7, d + 1.4), cf * CFrame.new(0, 0.5, 0), kit.SNOW, SMOOTH, 0)
+		block(V(w - 0.8, 1.6, d - 0.8), cf * CFrame.new(0, 1.7, 0), kit.SNOW, SMOOTH, 0)
+	end
+
+	-- The rise.
+	block(V(108, 18, 70), CFrame.new(at + V(-7, -4, 0)), GRASS, M.Grass, 0.45, "ball")
+	block(V(90, 17.6, 66), CFrame.new(at + V(19, -3.7, 1)), kit.SNOW, SMOOTH, 0, "ball")
+
+	-- Left pillar: a plinth, courses of one or two stones, and a ledge.
+	stone(-REACH - 0.5, FLOOR + 1.5, 0, V(17, 6, 14))
+	stone(-REACH - 11, FLOOR + 1.5, 1, V(6, 8, 9))
+	for k = 0, 3 do
+		local y = FLOOR + 7.4 + k * 5.8
+		if k % 2 == 0 then
+			stone(-REACH - 3.6, y, 0, V(7, 5.7, 11.4))
+			stone(-REACH + 3.6, y, 0, V(7.2, 5.7, 11.4))
+		else
+			stone(-REACH - 1.8, y, 0, V(10.6, 5.7, 11.4))
+			stone(-REACH + 5.4, y, 0, V(3.8, 5.7, 11.4))
+		end
+	end
+	stone(-REACH - 0.4, FLOOR + 29.2, 0, V(17, 3.2, 13.4))
+	stone(-REACH - 3, FLOOR + 33.6, 0, V(9, 5.6, 11.4))
+	stone(-REACH + 4.2, FLOOR + 33.6, 0, V(6, 5.6, 11.4))
+	stone(-REACH - 0.4, FLOOR + 38, 0, V(14, 3.4, 11.4))
+	stone(-REACH - 6, FLOOR + 41.6, 0, V(5, 5, 10)) -- stub of an older wall
+
+	-- Right pillar: narrower courses, with the torn wall beside it.
+	stone(REACH - 1, FLOOR + 1.5, 0, V(12, 6, 14))
+	for k = 0, 5 do
+		local y = FLOOR + 7.4 + k * 5.8
+		local w = if k % 2 == 0 then 5 else 7.4
+		stone(REACH - 5 + w / 2, y, 0, V(w, 5.7, 11.4))
+		stone(REACH + 5 - (10 - w) / 2, y, 0, V(10 - w + 0.2, 5.7, 11.4))
+	end
+	for _, s in {
+		{ 9.5, 1.5, 9, 6 }, { 9.8, 7.4, 9, 5.8 }, { 8, 13.2, 6, 5.8 }, { 7.4, 19, 5, 5.8 }, { 10, 24.6, 9, 5.6 }, { 11, 30, 11.6, 5.8 },
+	} do
+		stone(REACH + s[1], FLOOR + s[2], -0.6, V(s[3], s[4], 10))
+	end
+	stone(REACH - 1, FLOOR + 14, 5.6, V(7, 5, 5))
+	snow(REACH - 1, FLOOR + 16.4, 5.8, 6.4, 5)
+	snow(REACH + 11, FLOOR + 33, -0.6, 11.4, 10.4)
+
+	-- The arch, a ring of wedge-like stones. The outer row has fallen away on the right.
+	local STONES = 11
+	for k = 0, STONES do
+		local a = k / STONES * math.pi
+		local thick = if k % 2 == 0 then 10.4 else 9.2
+		local r = REACH + (thick - 10) / 2
+		stone(math.cos(a) * r, SPRING + math.sin(a) * r, 0, V(thick, 6.9, 11.2), a)
+	end
+	stone(0, SPRING + REACH + 2.4, 0, V(8, 9, 12.4)) -- keystone
+	snow(0, SPRING + REACH + 7, 0, 8, 12.4, 0.03)
+	for _, a in { 1.16, 0.88 } do
+		snow(math.cos(a) * (REACH + 5.4), SPRING + math.sin(a) * (REACH + 5.4), 0, 7, 11.4, a - math.pi / 2)
+	end
+	stone(REACH + 1.4, SPRING + 8, 0, V(9.6, 7, 11.6))
+	snow(REACH + 1.4, SPRING + 11.5, 0, 9.4, 11.6)
+
+	-- The beam and the two iron loops.
+	local beam = at + V(0, SPRING - 3, 0)
+	local wood = kit.BARK:Lerp(rgb(140, 62, 38), 0.6)
+	block(V(REACH * 2 - 6, 4.6, 4.6), CFrame.new(beam), wood, M.WoodPlanks, 0.6)
+	block(V(REACH * 2 - 5, 1.2, 5), CFrame.new(beam + V(0, -1.9, 0)), wood:Lerp(Color3.new(0, 0, 0), 0.25), M.WoodPlanks, 0.6)
+	local iron = rgb(88, 62, 52)
+	for _, x in { -3.4, 3.4 } do
+		block(V(1.5, 1.2, 7.2), CFrame.new(beam + V(x, 2.9, 0)), iron, M.Metal, 0.66)
+		for _, z in { -3, 3 } do
+			block(V(1.5, 7.4, 1.2), CFrame.new(beam + V(x, -0.6, z)), iron, M.Metal, 0.66)
+		end
+		pole(beam + V(x, -4, -3), beam + V(x, -4, 3), 1.5, iron, M.Metal, 0.66)
+	end
+
+	-- The bell, turned out of thin rings, swinging from the beam.
+	local bell: { BasePart } = {}
+	local function ring(y0: number, y1: number, width: number, color: Color3)
+		table.insert(bell, pole(beam - V(0, y0, 0), beam - V(0, y1, 0), width, color, M.Metal, 0.7))
+	end
+	table.insert(bell, block(V(8.2, 1.5, 1.8), CFrame.new(beam - V(0, 4.6, 0)), iron, M.Metal, 0.7))
+	ring(4.6, 8, 2.6, iron)
+	-- { depth, width } of the outline, cut into even slices so that no step stands out.
+	local outline = { { 7.4, 5 }, { 7.9, 8.4 }, { 9.2, 10.4 }, { 14, 11.8 }, { 18.5, 14 }, { 21.6, 16.8 }, { 23.4, 19.2 }, { 24.8, 22 } }
+	for i = 1, #outline - 1 do
+		local a, b = outline[i], outline[i + 1]
+		local cuts = math.ceil((b[2] - a[2]) / 0.75)
+		for k = 1, cuts do
+			ring(a[1] + (b[1] - a[1]) * (k - 1) / cuts, a[1] + (b[1] - a[1]) * k / cuts + 0.05, a[2] + (b[2] - a[2]) * (k - 0.5) / cuts, BRONZE)
+		end
+	end
+	ring(10, 10.8, 11.6, rgb(232, 172, 78))
+	ring(18.4, 19.2, 15.2, rgb(232, 172, 78))
+	ring(24.7, 26, 22.6, rgb(222, 156, 62))
+	ring(25.9, 26.1, 19.6, rgb(92, 54, 30)) -- the dark mouth
+	ring(25, 28, 1.6, iron)
+	table.insert(bell, block(V(4, 4, 4), CFrame.new(beam - V(0, 28.6, 0)) * CFrame.Angles(0, 0.78, 0), rgb(150, 92, 40), M.Metal, 0.7))
+	table.insert(bell, kit.glow(beam - V(0, 23, 0), V(3, 3, 3), rgb(255, 170, 90), 0.7, 1.4)) -- hidden, warms the stones
+	kit.mover(CFrame.new(beam), bell, function(_, _, clock, t)
+		return math.sin(clock * 0.9) * 0.11 * math.clamp((0.95 - t) * 2.5, 0, 1)
+	end)
+
+	-- Ivy: leaves along a vine that climbs the left pillar and follows the arch.
+	local vine = { V(-29, 5, 7), V(-27, 14, 7), V(-22, 23, 7), V(-24, 31, 8), V(-19, 39, 7), V(-20.6, 49, 7), V(-15, 58, 7), V(-7, 64.5, 7) }
+	for i = 1, #vine - 1 do
+		local a, b = vine[i], vine[i + 1]
+		pole(at + a, at + b, 0.8, rgb(84, 88, 40), SMOOTH, 0.5)
+		for k = 0, 6 do
+			local spread = rng:NextNumber(-3.2, 3.2)
+			local p = a:Lerp(b, (k + rng:NextNumber()) / 7) + V(spread, rng:NextNumber(-1, 1), rng:NextNumber(0, 0.9))
+			local s = rng:NextNumber(2.2, 4)
+			block(V(s, s, 0.7), CFrame.new(at + p) * CFrame.Angles(rng:NextNumber(-0.4, 0.2), rng:NextNumber(-0.4, 0.4), rng:NextNumber(0, 1.6)),
+				IVY[rng:NextInteger(1, 3)], SMOOTH, 0.4 - p.Y * 0.002)
+		end
+	end
+	for _, p in { V(-27.5, 47.5, 2), V(-25, 49.5, 4), V(-23, 53, 2), V(-28, 44, 4.6), V(-17, 61, 3), V(-12.5, 65.5, 3), V(-8, 68, 2), V(-28.4, 36, 3), V(-28.6, 20, 4) } do
+		block(V(4, 2.6, 4), CFrame.new(at + p) * CFrame.Angles(rng:NextNumber(-0.3, 0.3), rng:NextNumber(0, 3), rng:NextNumber(-0.4, 0.4)), IVY[rng:NextInteger(1, 3)], SMOOTH, 0.3)
+	end
+
+	-- Fallen stones around the foot.
+	local function rise(x: number, z: number): number
+		return 5 * math.max(0, 1 - ((x + 2) / 54) ^ 2 - (z / 32) ^ 2)
+	end
+	local function fallen(x: number, z: number, size: Vector3, tilt: number, turn: number)
+		local color = kit.STONE:Lerp(rgb(176, 156, 156), rng:NextNumber(0.3, 0.8))
+		local cf = CFrame.new(at + V(x, rise(x, z) + size.Y * 0.3, z)) * CFrame.Angles(0, turn, tilt)
+		block(size, cf, color, SMOOTH, if x > 0 then 0.45 else 0.6)
+		if x > 0 then
+			block(V(size.X + 1.2, 1.8, size.Z + 1.2), cf * CFrame.new(0, size.Y / 2 + 0.4, 0), kit.SNOW, SMOOTH, 0)
+			block(V(size.X - 1, 1.6, size.Z - 1), cf * CFrame.new(0, size.Y / 2 + 1.5, 0), kit.SNOW, SMOOTH, 0)
+		end
+	end
+	fallen(-40, 5, V(8, 12, 7), -0.16, 0.2)
+	fallen(-47, 12, V(9, 9, 8), 0.2, 0.5)
+	fallen(-33, 11, V(7, 5, 6), 0.15, -0.4)
+	fallen(-52, 18, V(5, 4, 5), 0.3, 0.9)
+	fallen(39, 8, V(14, 11, 10), -0.2, 0.25)
+	fallen(24, 16, V(9, 7, 7), 0.22, -0.3)
+	fallen(32, 18, V(6, 5, 5), -0.3, 0.6)
+	fallen(17, 22, V(7, 4, 5), 0.12, 0.4)
+
+	-- Poppies on the rise.
+	for _ = 1, 46 do
+		local x, z = rng:NextNumber(-48, 44), rng:NextNumber(9, 27)
+		local y, s = rise(x, z), rng:NextNumber(2.4, 3.8)
+		block(V(1.1, s, s), CFrame.new(at + V(x, y + 1.4, z)) * CFrame.Angles(rng:NextNumber(0.25, 0.7), 0, math.pi / 2 + rng:NextNumber(-0.3, 0.3)), POPPY, SMOOTH, if x > 0 then 0.2 else 0.35, "cylinder")
+	end
+end
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="28">
+            <Properties>
+              <string name="Name">Bonfire</string>
+              <string name="Source"><![CDATA[--!strict
+-- Emberbloom: the Last Bonfire, a cone of great logs ringed by snowy boulders, with a stream winding past.
+-- The flames sway, slow down with the cold and end as standing ice.
+local M = Enum.Material
+local rgb = Color3.fromRGB
+local V = Vector3.new
+
+type Kit = {
+	block: (size: Vector3, cf: CFrame, color: Color3, material: Enum.Material, delay: number, shape: string?) -> BasePart,
+	tri: (a: Vector3, b: Vector3, c: Vector3, color: Color3, material: Enum.Material, delay: number, cold: Color3?, thick: number?) -> { BasePart },
+	glow: (at: Vector3, size: Vector3, color: Color3, delay: number, light: number?) -> BasePart,
+	sparks: (host: BasePart, color: Color3, rate: number, speed: number) -> (),
+	mover: (hub: CFrame, parts: { BasePart }, step: (number, number, number, number) -> number) -> (),
+	SNOW: Color3, ICE: Color3,
+	[string]: any,
+}
+
+-- Every flame colour with the ice it turns into.
+type Tone = { warm: Color3, cold: Color3 }
+local ORANGE: Tone = { warm = rgb(255, 122, 24), cold = rgb(96, 170, 236) }
+local AMBER: Tone = { warm = rgb(255, 158, 34), cold = rgb(122, 194, 246) }
+local YELLOW: Tone = { warm = rgb(255, 208, 56), cold = rgb(168, 224, 255) }
+local PALE: Tone = { warm = rgb(255, 240, 150), cold = rgb(222, 244, 255) }
+local LOG, LOG_DARK = rgb(222, 108, 48), rgb(164, 72, 40)
+local ROCK, ROCK_DARK = rgb(112, 88, 104), rgb(76, 60, 82)
+local WATER = rgb(72, 80, 168)
+
+return function(at: Vector3, kit: Kit)
+	local rng = Random.new(606)
+	local SNOW = kit.SNOW
+	local SHADE = SNOW:Lerp(rgb(150, 160, 220), 0.3)
+
+	-- The clearing is level, then slopes down to the field. Height of the ground at a distance in front.
+	local function dip(z: number): number
+		return if z < 12.6 then 0.37 else 0.37 - 0.126 * (z - 12.6)
+	end
+
+	-- Flames ---------------------------------------------------------------------------------
+	local function sway(hub: CFrame, parts: { BasePart }, reach: number)
+		local pace, phase = rng:NextNumber(1.6, 2.6), rng:NextNumber(0, 6)
+		kit.mover(hub, parts, function(_, _, clock, t)
+			local calm = math.clamp((0.9 - t) * 2.5, 0, 1)
+			return (math.sin(clock * pace + phase) + 0.4 * math.sin(clock * pace * 2.3)) * reach * calm
+		end)
+	end
+	-- One flat tongue of fire, curling sideways as it climbs. turn faces it left or right of the field.
+	local function tongue(x: number, z: number, foot: number, tall: number, wide: number, bend: number, turn: number, tone: Tone, delay: number)
+		local hub = CFrame.new(at + V(x, foot, z)) * CFrame.Angles(0, turn, 0)
+		local parts: { BasePart } = {}
+		local function side(u: number, half: number): Vector3
+			return hub * V(bend * 1.5 * math.sin(u * 5) * (0.35 + u * 0.65) + half * wide, u * tall, 0)
+		end
+		local function add(a: Vector3, b: Vector3, c: Vector3)
+			for _, p in kit.tri(a, b, c, tone.warm, M.Neon, delay, tone.cold, 0.5) do
+				p.CastShadow = false
+				table.insert(parts, p)
+			end
+		end
+		local a, b, c, d = side(0, -0.4), side(0, 0.4), side(0.28, -0.5), side(0.34, 0.48)
+		local e, f, tip = side(0.6, -0.27), side(0.68, 0.2), side(1, 0)
+		add(a, b, c)
+		add(b, c, d)
+		add(c, d, e)
+		add(d, e, f)
+		add(e, f, tip)
+		sway(hub, parts, 0.035)
+	end
+	-- Orange behind, yellow in front, palest at the heart.
+	tongue(0, -5, 1, 76, 34, 8, 0, ORANGE, 0.66)
+	for _, s in { -1, 1 } do
+		tongue(s * 12, -4, 1, if s < 0 then 58 else 51, 25, s * -5, s * 0.3, ORANGE, 0.63)
+		tongue(s * 22, -2, 1, if s < 0 then 33 else 39, 18, s * 4, s * 0.45, ORANGE, 0.6)
+		tongue(s * 31, 0, 1, if s < 0 then 21 else 17, 10, s * 2, s * 0.6, AMBER, 0.56)
+		tongue(s * 15, -6, if s < 0 then 34 else 30, 21, 9, s * -4, s * 0.2, AMBER, 0.6)
+		tongue(s * 10, 0, 1, if s < 0 then 43 else 49, 20, s * 4, s * 0.25, YELLOW, 0.67)
+		tongue(s * 20, 2, 1, if s < 0 then 28 else 24, 14, s * -2.5, s * 0.4, YELLOW, 0.65)
+	end
+	tongue(0, -2, 1, 63, 24, 6.5, 0, YELLOW, 0.68)
+	tongue(1, 2, 1, 40, 18, -4, 0, PALE, 0.69)
+	-- Shreds torn off the top.
+	for k, s in { V(-3, 82, 5), V(3, 90, 3), V(10, 74, 2.6), V(-14, 70, 2.8), V(20, 58, 2.4) } do
+		local mid = at + V(s.X, s.Y, -4)
+		local one, two = mid + V(-s.Z * 0.5, -s.Z * 0.2, 0), mid + V(s.Z * 0.45, s.Z * 0.25, 0)
+		local parts = kit.tri(one, two, mid + V(s.Z * 0.2, s.Z * 1.2, 0), if k % 2 == 0 then ORANGE.warm else AMBER.warm, M.Neon, 0.6, AMBER.cold, 0.5)
+		table.move(kit.tri(one, two, mid + V(-s.Z * 0.3, -s.Z * 1.1, 0), ORANGE.warm, M.Neon, 0.6, ORANGE.cold, 0.5), 1, 2, 3, parts)
+		for _, p in parts do p.CastShadow = false end
+		sway(CFrame.new(mid - V(0, 30, 0)), parts, 0.07)
+	end
+	local heart = kit.glow(at + V(0, 9, 2), V(20, 14, 12), YELLOW.warm, 0.7, 5)
+	kit.sparks(heart, rgb(255, 160, 60), 26, 19)
+	kit.sparks(heart, rgb(255, 214, 110), 10, 13)
+
+	-- Logs -----------------------------------------------------------------------------------
+	local function log(a: Vector3, b: Vector3, width: number, delay: number)
+		kit.block(V(width, width, (b - a).Magnitude), CFrame.lookAt((a + b) / 2, b) * CFrame.Angles(0, 0, rng:NextNumber(-0.3, 0.3)),
+			LOG:Lerp(LOG_DARK, rng:NextNumber()), M.Wood, delay)
+	end
+	for k = 0, 9 do
+		local a = (k + rng:NextNumber(-0.15, 0.15)) / 10 * math.pi * 2 + 0.2
+		local out = V(math.cos(a), 0, math.sin(a) * 0.8)
+		log(at + out * 28, at + out * rng:NextNumber(2, 5) + V(rng:NextNumber(-3, 3), rng:NextNumber(38, 50), 0), rng:NextNumber(3.4, 4.4), 0.55)
+	end
+	log(at + V(-20, 13, 15), at + V(9, 38, 7), 3.6, 0.52)
+	log(at + V(23, 9, 14), at + V(4, 31, 9), 3.4, 0.52)
+	for k = 0, 4 do -- fallen logs and embers around the foot
+		local x = (k - 2) * 12
+		log(at + V(x - 6, 2, 25 - math.abs(k - 2) * 3), at + V(x + 6, 4, 23 - math.abs(k - 2) * 4), 3.4, 0.5)
+		kit.glow(at + V(x + 5, 3, 21 - math.abs(k - 2) * 2), V(5, 4, 4), if k % 2 == 0 then ORANGE.warm else AMBER.warm, 0.6)
+	end
+
+	-- Boulders -------------------------------------------------------------------------------
+	-- Faceted towards the field, open at the back, with snow lying on top.
+	local function boulder(foot: Vector3, w: number, d: number, h: number, turn: number)
+		local n = 6
+		local low: { [number]: Vector3 }, high: { [number]: Vector3 } = {}, {}
+		for i = 0, n - 1 do
+			local a = i / n * math.pi * 2 + turn
+			local k = rng:NextNumber(0.92, 1.08)
+			low[i] = foot + V(math.cos(a) * w * k, -4, math.sin(a) * d * k)
+			high[i] = foot + V(math.cos(a) * w * 0.82, h * rng:NextNumber(0.8, 1), math.sin(a) * d * 0.72)
+		end
+		local top = foot + V(0, h * 1.1 + 0.9, 0)
+		for i = 0, n - 1 do
+			local j = (i + 1) % n
+			if math.sin((i + 0.5) / n * math.pi * 2 + turn) > -0.2 then
+				local tone = ROCK:Lerp(ROCK_DARK, rng:NextNumber())
+				kit.tri(low[i], low[j], high[i], tone, M.SmoothPlastic, 0.35, nil, 0.8)
+				kit.tri(low[j], high[i], high[j], tone, M.SmoothPlastic, 0.35, nil, 0.8)
+			end
+			kit.tri(high[i] + V(0, 0.5, 0), high[j] + V(0, 0.5, 0), top, if i % 2 == 0 then SNOW else SHADE, M.SmoothPlastic, 0.2, SNOW, 1.5)
+		end
+	end
+	for k = 0, 6 do
+		local a = math.pi * (0.5 + (k - 3) * 0.17)
+		boulder(at + V(math.cos(a) * 43, 0, math.sin(a) * 26), rng:NextNumber(12.5, 14), 6.5, if k % 2 == 1 then rng:NextNumber(6.5, 7.8) else rng:NextNumber(4, 5.2), k * 0.7)
+	end
+	for k = 0, 4 do -- the far side only peeks out behind the fire
+		local a = -math.pi * (0.5 + (k - 2) * 0.22)
+		local cf = CFrame.new(at + V(math.cos(a) * 40, 3, math.sin(a) * 28)) * CFrame.Angles(0.1, k * 1.1, 0.12)
+		kit.block(V(15, 10, 11), cf, ROCK_DARK, M.SmoothPlastic, 0.35)
+		kit.block(V(14, 1.6, 10), cf * CFrame.new(0, 5.4, 0), SNOW, M.SmoothPlastic, 0.2)
+	end
+
+	-- Stream ---------------------------------------------------------------------------------
+	-- A winding ribbon: x, z and half width of each bend.
+	local bends = { V(64, 14, 1.6), V(52, 24, 2.2), V(38, 28, 2.4), V(28, 35, 2.8), V(14, 38.5, 3), V(0, 35.5, 2.6), V(-14, 35, 2.8), V(-26, 39, 3.6), V(-40, 38, 4.2), V(-54, 30, 4) }
+	local function bank(i: number, side: number): Vector3
+		local b, p, q = bends[i], bends[math.max(1, i - 1)], bends[math.min(#bends, i + 1)]
+		local along = V(q.X - p.X, 0, q.Y - p.Y).Unit
+		local z = b.Y + along.X * side * b.Z
+		return at + V(b.X - along.Z * side * b.Z, dip(z) - 0.3, z)
+	end
+	for i = 1, #bends - 1 do
+		local a, b, c, d = bank(i, -1), bank(i, 1), bank(i + 1, -1), bank(i + 1, 1)
+		for _, half in { kit.tri(a, b, c, WATER, M.SmoothPlastic, 0.35, kit.ICE, 1.6), kit.tri(b, c, d, WATER, M.SmoothPlastic, 0.35, kit.ICE, 1.6) } do
+			for _, p in half do p.Reflectance = 0.25 end
+		end
+	end
+	for _, s in { V(15, 38.4, 7), V(1, 35.6, 6), V(-13, 35.2, 6), V(-28, 39, 8) } do -- firelight on the water
+		kit.block(V(s.Z, 0.4, 1.8), CFrame.new(at + V(s.X, dip(s.Y) + 0.4, s.Y)) * CFrame.Angles(0.126, 0, 0), AMBER.warm, M.SmoothPlastic, 0.4, "ball")
+	end
+	for k, s in { V(27, 40.5, 2.6), V(6, 40.5, 2.2), V(-6, 40, 2), V(-22, 33.6, 2.4), V(-37, 31.5, 3.4), V(43, 33, 3.6) } do -- snowy stones on the banks
+		local cf = CFrame.new(at + V(s.X, dip(s.Y) + s.Z * 0.2, s.Y)) * CFrame.Angles(0.06, k * 0.9, 0.08)
+		kit.block(V(s.Z * 2, s.Z, s.Z * 1.5), cf, ROCK, M.SmoothPlastic, 0.3)
+		kit.block(V(s.Z * 1.9, 0.6, s.Z * 1.4), cf * CFrame.new(0, s.Z * 0.5 + 0.2, 0), SNOW, M.SmoothPlastic, 0.2)
+	end
+end
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="29">
+            <Properties>
+              <string name="Name">Crystal</string>
+              <string name="Source"><![CDATA[--!strict
+-- Violet Hollow: one huge leaning crystal, pink where the sunset meets it and icy on its far edge,
+-- with smaller shards around it on snowy rocks.
+type Kit = {
+	keep: (BasePart, number, Color3?) -> BasePart,
+	block: (Vector3, CFrame, Color3, Enum.Material, number, string?) -> BasePart,
+	pole: (Vector3, Vector3, number, Color3, Enum.Material, number) -> BasePart,
+	tri: (Vector3, Vector3, Vector3, Color3, Enum.Material, number, Color3?, number?) -> { BasePart },
+	glow: (Vector3, Vector3, Color3, number, number?) -> BasePart,
+	sparks: (BasePart, Color3, number, number) -> (),
+	mover: (CFrame, { BasePart }, (number, number, number, number) -> number) -> (),
+	pool: (Vector3, number, Color3) -> (),
+	SNOW: Color3, ICE: Color3, STONE: Color3, BARK: Color3,
+}
+
+local V = Vector3.new
+local rgb = Color3.fromRGB
+local PLAIN = Enum.Material.SmoothPlastic
+
+local BLUSH, PINK, ORCHID = rgb(255, 206, 250), rgb(246, 152, 244), rgb(214, 112, 244)
+local VIOLET, DEEP = rgb(166, 78, 240), rgb(122, 52, 222)
+local CYAN = rgb(142, 222, 250)
+local ROCK, ROCK2 = rgb(132, 106, 134), rgb(100, 80, 114)
+
+return function(at: Vector3, kit: Kit)
+	-- Players only ever stand on the field side, so faces that nobody can see are left out.
+	local function face(core: Vector3, a: Vector3, b: Vector3, c: Vector3, color: Color3, delay: number, cold: Color3?, thick: number?, shine: number?, lit: boolean?)
+		local n = (b - a):Cross(c - a)
+		if n:Dot(a - core) < 0 then n = -n end
+		for _, x in { -80, 80 } do
+			for _, y in { 2, 14 } do
+				for _, z in { 46, 190 } do
+					if n:Dot(at + V(x, y, z) - a) > 0 then
+						for _, p in kit.tri(a, b, c, color, PLAIN, delay, cold, thick) do
+							p.Reflectance = shine or 0
+							if lit then p.Material = Enum.Material.Neon end
+						end
+						return
+					end
+				end
+			end
+		end
+	end
+
+	-- The great crystal: six sides around a leaning axis, cut to a long point.
+	local foot, tip = at + V(-15, -3, -4), at + V(36, 90, -4)
+	local axis = (tip - foot).Unit
+	local right = axis:Cross(V(0, 0, 1)).Unit -- to the lower right, square to the axis
+	local function around(along: number, angle: number, r: number): Vector3
+		return foot + axis * along + right * (math.cos(angle) * r) + V(0, 0, math.sin(angle) * r)
+	end
+	local length = (tip - foot).Magnitude
+	-- Per side, from the right edge over the front to the left edge: angle, shoulder height.
+	local edges = { { -0.12, 0.7 }, { 0.84, 0.62 }, { 1.55, 0.73 }, { 2.4, 0.6 }, { 3.25, 0.66 }, { 4.7, 0.68 } }
+	-- Lower half, inner facet, upper half and point of each side.
+	local shades = {
+		{ rgb(136, 206, 250), rgb(112, 176, 246), rgb(124, 192, 250), CYAN }, -- this side shines
+		{ rgb(140, 106, 246), VIOLET, DEEP, rgb(136, 66, 240) },
+		{ rgb(190, 104, 250), VIOLET, ORCHID, rgb(240, 150, 250) },
+		{ ORCHID, PINK, rgb(236, 134, 244), BLUSH },
+		{ PINK, BLUSH, PINK, BLUSH },
+		{ ORCHID, PINK, ORCHID, PINK },
+	}
+	for i, e in edges do
+		local f = edges[i % 6 + 1]
+		local a, b = around(0, e[1], 15.5), around(0, f[1], 15.5)
+		local c, d = around(length * e[2], e[1], 18.5), around(length * f[2], f[1], 18.5)
+		local s = shades[i]
+		local mid = foot + axis * (length * 0.4)
+		-- Every side breaks into four facets around an off-centre point that stands out slightly.
+		local hub = a:Lerp(b, 0.42):Lerp(c:Lerp(d, 0.6), if i % 2 == 0 then 0.42 else 0.6)
+		hub += (hub - mid - axis * (hub - mid):Dot(axis)).Unit * 0.9
+		local cold = if i % 2 == 0 then kit.ICE else kit.SNOW
+		face(mid, a, b, hub, s[1], 0.68, cold, 0.3, 0.06, i == 1)
+		face(mid, a, c, hub, s[2], 0.6, kit.SNOW, 0.3, 0.06, i == 1)
+		face(mid, b, d, hub, s[3], 0.6, kit.ICE, 0.3, 0.06, i == 1)
+		face(mid, c, d, hub, s[4]:Lerp(s[3], 0.5), 0.52, cold, 0.3, 0.06, i == 1)
+		face(mid, c, d, tip, s[4], 0.45, cold, 0.3, 0.1, i == 1)
+	end
+
+	-- A shard: five sides and a short point. lean is where its tip stands, seen from its foot.
+	local function shard(root: Vector3, lean: Vector3, w: number, turn: number, delay: number)
+		local a0, top = at + root, at + root + lean
+		local up = lean.Unit
+		local x = up:Cross(V(0, 0, 1)).Unit
+		local z = x:Cross(up)
+		local core = a0 + lean * 0.4
+		local tones = { VIOLET, ORCHID, PINK, ORCHID, PINK }
+		local function point(i: number, u: number, r: number): Vector3
+			local a = i / 5 * math.pi * 2 + turn
+			return a0 + lean * u + x * (math.cos(a) * r) + z * (math.sin(a) * r)
+		end
+		for i = 1, 5 do
+			local c, d = point(i, 0.66, w), point(i + 1, 0.66, w)
+			-- Sides turned right are violet, sides turned left are pink, like on the great one.
+			local facing = ((c + d) / 2 - core - up * ((c + d) / 2 - core):Dot(up)).Unit.X
+			local tone = if facing > 0.45 then VIOLET elseif facing > -0.2 then tones[i] else PINK
+			local cold = if i % 2 == 0 then kit.ICE else kit.SNOW
+			-- One slab per side.
+			local along = (d - c).Unit
+			local mid = (c + d) / 2 - lean * 0.33
+			local slab = kit.block(V((d - c).Magnitude, lean.Magnitude * 0.66, 0.4), CFrame.fromMatrix(mid, along, up, along:Cross(up)), tone, PLAIN, delay)
+			slab.Reflectance = 0.06
+			face(core, c, d, top, tone:Lerp(BLUSH, 0.6), delay - 0.05, cold, 0.4, 0.06)
+		end
+	end
+	shard(V(-25, 4, -8), V(1, 40, 0), 6.6, 0.3, 0.55)
+	shard(V(-34, 2, -3), V(-8, 27, 0), 5.2, 0.9, 0.5)
+	shard(V(-43, 1, -1), V(-9, 13, 0), 3.4, 0.2, 0.45)
+	shard(V(2, 5, 15), V(2.5, 21, 1), 5, 0.5, 0.5)
+	shard(V(-7, 5, 17), V(-3, 12, 1), 3.4, 1, 0.45)
+	shard(V(16, 3, 9), V(9, 25, 0), 4.6, 0.1, 0.5)
+	shard(V(25, 2, 2), V(20, 27, 0), 5.6, 0.7, 0.5)
+	shard(V(42, 1, 2), V(9, 12, 0), 3.2, 0.4, 0.45)
+	shard(V(-50, -3, 9), V(-7, 12, 1), 2.6, 0.8, 0.4)
+	shard(V(23, -4, 27), V(9, 13, 1), 2.6, 0.2, 0.4)
+
+	-- Snow capped rocks around the foot.
+	local function boulder(c: Vector3, w: number, h: number, sides: number, turn: number, delay: number)
+		local mid = at + c + V(0, h * 0.4, 0)
+		local peak = at + c + V(w * 0.08, h, -w * 0.1)
+		local function point(i: number, high: boolean): Vector3
+			i = i % sides
+			local a = i / sides * math.pi * 2 + turn
+			local r = w * (0.92 + 0.13 * math.sin(i * 2.7 + turn))
+			if not high then return at + c + V(math.cos(a) * r, -0.5, math.sin(a) * r * 0.75) end
+			return at + c + V(math.cos(a) * r * 0.72, h * (0.7 + 0.12 * math.cos(i * 2.1 + turn)), math.sin(a) * r * 0.52)
+		end
+		for i = 1, sides do
+			local a, b, d, e = point(i, false), point(i + 1, false), point(i, true), point(i + 1, true)
+			local tone = if i % 2 == 0 then ROCK else ROCK2
+			face(mid, a, b, d, tone, delay)
+			face(mid, b, d, e, tone:Lerp(ROCK, 0.5), delay)
+			-- The snow reaches a little past the rock and hangs down in points.
+			local function past(p: Vector3): Vector3
+				return p + V(p.X - mid.X, 0, p.Z - mid.Z).Unit * 0.7
+			end
+			face(mid, past(d), past(e), peak, kit.SNOW, delay - 0.15, kit.SNOW, 0.6)
+			local drip = d:Lerp(e, if i % 2 == 0 then 0.35 else 0.65):Lerp(a:Lerp(b, 0.5), if i % 2 == 0 then 0.45 else 0.28)
+			face(mid, past(d), past(e), past(drip), kit.SNOW, delay - 0.15, kit.SNOW, 0.6)
+		end
+	end
+	boulder(V(-17, 0, 14), 11, 17, 6, 0.5, 0.45)
+	boulder(V(-34, 0, 15), 14, 11, 6, 0.2, 0.45)
+	boulder(V(-1, 0, 28), 14, 8, 6, 0.8, 0.4)
+	boulder(V(30, 0, 15), 15, 11, 6, 0.1, 0.45)
+	boulder(V(-50, 0, 14), 7, 5, 5, 0.6, 0.35)
+	boulder(V(50, 0, 14), 7, 5, 5, 0.3, 0.35)
+
+	-- Light from inside the cluster, and drifting motes.
+	kit.glow(at + V(10, 9, 16), V(1.6, 1.6, 1.6), rgb(255, 176, 250), 0.7, 1.5)
+	kit.glow(at + V(-6, 44, 26), V(0.7, 0.7, 0.7), rgb(255, 214, 255), 0.7, 3)
+	local mote = kit.glow(at + V(-9, 12, 20), V(1.2, 1.2, 1.2), rgb(236, 190, 255), 0.7, 2)
+	kit.sparks(mote, rgb(236, 186, 255), 7, 5)
+end
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="30">
+            <Properties>
+              <string name="Name">Lighthouse</string>
+              <string name="Source"><![CDATA[--!strict
+-- Goldenreach: a red and white lighthouse on a rock headland, half meadow and half snow, above a blue bay.
+type Kit = {
+	keep: (BasePart, number, Color3?) -> BasePart,
+	block: (Vector3, CFrame, Color3, Enum.Material, number, string?) -> BasePart,
+	pole: (Vector3, Vector3, number, Color3, Enum.Material, number) -> BasePart,
+	tri: (Vector3, Vector3, Vector3, Color3, Enum.Material, number, Color3?, number?) -> { BasePart },
+	glow: (Vector3, Vector3, Color3, number, number?) -> BasePart,
+	sparks: (BasePart, Color3, number, number) -> (),
+	mover: (CFrame, { BasePart }, (number, number, number, number) -> number) -> (),
+	pool: (Vector3, number, Color3) -> (),
+	SNOW: Color3, ICE: Color3, STONE: Color3, BARK: Color3,
+}
+
+local M = Enum.Material
+local V = Vector3.new
+local rgb = Color3.fromRGB
+local PLAIN = M.SmoothPlastic
+
+local RED, WHITE = rgb(206, 34, 46), rgb(246, 236, 226)
+local IRON = rgb(44, 40, 56)
+local LAMP = rgb(255, 208, 74)
+local GRASS, GRASS2 = rgb(104, 164, 54), rgb(84, 142, 50)
+local ROCK, ROCK2 = rgb(112, 100, 128), rgb(86, 76, 106)
+local SEA, SEA2, SHALLOW = rgb(6, 130, 236), rgb(4, 108, 218), rgb(74, 196, 240)
+local PINE, PINE2 = rgb(34, 116, 74), rgb(24, 92, 64)
+
+return function(at: Vector3, kit: Kit)
+	local tri, block, pole = kit.tri, kit.block, kit.pole
+
+	-- Players only ever stand on the field side, so faces that nobody can see are left out.
+	local function face(core: Vector3, a: Vector3, b: Vector3, c: Vector3, color: Color3, delay: number, cold: Color3?, thick: number?)
+		local n = (b - a):Cross(c - a)
+		if n:Dot(a - core) < 0 then n = -n end
+		for _, x in { -80, 80 } do
+			for _, y in { 2, 14 } do
+				for _, z in { 46, 190 } do
+					if n:Dot(at + V(x, y, z) - a) > 0 then
+						tri(a, b, c, color, PLAIN, delay, cold, thick)
+						return
+					end
+				end
+			end
+		end
+	end
+
+	-- A flat topped rock. foot and rim are matching outlines, peak is the middle of its top.
+	-- top gives the colour of each slice of the top. Snowy slices hang over the edge.
+	local function crag(foot: { Vector3 }, rim: { Vector3 }, peak: Vector3, top: (number) -> Color3, delay: number)
+		local n = #foot
+		local core = peak - V(0, 6, 0)
+		for i = 1, n do
+			local j = i % n + 1
+			local a, b, c, d = at + foot[i], at + foot[j], at + rim[i], at + rim[j]
+			local one, two = ROCK, ROCK2
+			if i % 2 == 0 then one, two = two, one end
+			local mid = at + core
+			face(mid, a, b, if i % 2 == 0 then c else d, one, delay)
+			face(mid, c, d, if i % 2 == 0 then b else a, one:Lerp(two, 0.45), delay)
+			-- The top layer reaches a little past the rock.
+			local function past(p: Vector3): Vector3
+				return p + V(p.X - mid.X, 0, p.Z - mid.Z).Unit * 0.7
+			end
+			local color = top(i)
+			face(mid, past(c), past(d), at + peak, color, delay - 0.15, kit.SNOW, 0.6)
+			if color == kit.SNOW then
+				local drip = c:Lerp(d, if i % 2 == 0 then 0.36 else 0.62):Lerp(a:Lerp(b, 0.5), if i % 2 == 0 then 0.42 else 0.28)
+				face(mid, past(c), past(d), past(drip), color, delay - 0.15, kit.SNOW, 0.6)
+			end
+		end
+	end
+	-- A simple round rock with a ragged outline.
+	local function boulder(c: Vector3, w: number, h: number, sides: number, turn: number, delay: number)
+		local foot, rim = {}, {}
+		for i = 1, sides do
+			local a = i / sides * math.pi * 2 + turn
+			local r = w * (0.9 + 0.12 * math.sin(i * 2.7 + turn))
+			foot[i] = c + V(math.cos(a) * r, 0, math.sin(a) * r * 0.8)
+			rim[i] = c + V(math.cos(a) * r * 0.7, h * (0.72 + 0.12 * math.cos(i * 2.1 + turn)), math.sin(a) * r * 0.55)
+		end
+		crag(foot, rim, c + V(0, h, -w * 0.1), function() return kit.SNOW end, delay)
+	end
+
+	-- The bay. It climbs a little towards the headland, so that it shows above the flowers.
+	local shore = { V(-31, 0.2, 43), V(-5, 0.2, 45), V(29, 0.2, 44), V(56, 0.2, 26), V(57, 0.2, -12) }
+	local near = { V(-27, 1.2, 36), V(-4, 1.1, 40), V(27, 1, 39), V(51, 1, 23), V(53, 1, -12) }
+	local deep = { V(-25, 5, 11), V(-4, 5.4, 12), V(20, 5.2, 11), V(36, 4.4, 4), V(38, 4, -12) }
+	local function strip(one: { Vector3 }, two: { Vector3 }, color: Color3, color2: Color3, shine: number)
+		for i = 1, #one - 1 do
+			for k, t in { { one[i], one[i + 1], two[i] }, { one[i + 1], two[i + 1], two[i] } } do
+				for _, p in tri(at + t[1], at + t[2], at + t[3], if (i + k) % 2 == 0 then color else color2, PLAIN, 0.35, kit.ICE, 0.6) do
+					p.Reflectance = shine
+				end
+			end
+		end
+	end
+	strip(shore, near, SHALLOW, rgb(196, 236, 248), 0.05)
+	strip(near, deep, SEA, SEA2, 0.06)
+
+	-- The headland: a meadow slope on the left, the tall snowy crag of the lighthouse on the right.
+	crag(
+		{ V(33, 4, 4), V(24, 4, 12), V(10, 4, 15), V(-6, 4, 13), V(-18, 2, 9), V(-20, 0, -16), V(8, 0, -30), V(34, 0, -20) },
+		{ V(29, 15.5, 2), V(21, 14.6, 8.5), V(9, 14, 11), V(-5, 13.4, 9.5), V(-16, 11.6, 6), V(-18, 13, -14), V(8, 18, -26), V(30, 18, -18) },
+		V(7, 19.6, -6),
+		function(i) return if i == 4 then GRASS elseif i == 5 then GRASS2 else kit.SNOW end, 0.55)
+	crag( -- meadow slope
+		{ V(-13, 1, 14), V(-27, 0.5, 21), V(-44, 0, 17), V(-56, 0, 3), V(-46, 0, -16), V(-14, 0, -18) },
+		{ V(-13, 11.4, 7.5), V(-26, 7.4, 14), V(-42, 4.4, 11.5), V(-52, 2, 1), V(-43, 8, -13), V(-13, 13, -14) },
+		V(-26, 11.6, -4),
+		function(i) return if i % 2 == 0 then GRASS else GRASS2 end, 0.5)
+	crag( -- the high shoulder behind the lighthouse
+		{ V(48, 0, -10), V(36, 0, -2), V(22, 0, -8), V(24, 0, -28), V(44, 0, -26) },
+		{ V(43, 20, -13), V(35, 21, -7), V(24, 20, -11), V(26, 24, -24), V(41, 24, -23) },
+		V(34, 25.5, -16), function() return kit.SNOW end, 0.5)
+	boulder(V(41, 1, 6), 11.5, 10.5, 5, 0.4, 0.5)
+	boulder(V(15, 1, 26), 7.4, 9, 5, 1.1, 0.45)
+	boulder(V(44, 0.5, 24), 5, 5.5, 5, 0.3, 0.45)
+	for _, f in { V(15, 3.6, 26), V(44, 2.3, 24) } do -- foam around the two rocks in the water
+		local w = if f.X < 20 then 21 else 14
+		block(V(0.7, w, w * 0.8), CFrame.new(at + f) * CFrame.Angles(0.17, 0, 0) * CFrame.Angles(0, 0, math.pi / 2), rgb(206, 240, 250), PLAIN, 0.35, "ball")
+	end
+
+	-- Low sunflower drifts and pines on the slope.
+	for k, f in { V(-24, 10.6, 5), V(-36, 7.4, 6), V(-15, 12.2, 5), V(-31, 8.6, 9) } do
+		block(V(9 - k, 1.4, 3), CFrame.new(at + f) * CFrame.Angles(0.35, 0.2, 0.22), rgb(250, 200, 40), M.Grass, 0.4, "ball")
+	end
+	local function pine(foot: Vector3, s: number, snowy: boolean)
+		pole(at + foot - V(0, 1, 0), at + foot + V(0, 3 * s, 0), 1.3 * s, kit.BARK, M.Wood, 0.5)
+		for k = 0, 2 do
+			local y, w = (2 + k * 3.1) * s, (4.3 - k * 1.05) * s
+			local tip = at + foot + V(0, y + 5 * s, 0)
+			local core = at + foot + V(0, y + s, 0)
+			local ring = {}
+			for i = 0, 3 do
+				local a = i / 4 * math.pi * 2 + k * 0.35 + 0.5
+				ring[i + 1] = at + foot + V(math.cos(a) * w, y, math.sin(a) * w)
+			end
+			for i = 1, 4 do
+				local color = if snowy and k > 0 then kit.SNOW elseif i % 2 == 0 then PINE else PINE2
+				face(core, ring[i], ring[i % 4 + 1], tip, color, 0.35 - k * 0.05, kit.SNOW, 0.5)
+			end
+		end
+	end
+	pine(V(-34, 9, -5), 1.2, false)
+	pine(V(-12, 15, -13), 1.5, false)
+	pine(V(33, 24.5, -15), 1.2, true)
+
+	-- The tower: eight sides, narrowing upwards.
+	local base = at + V(8, 16.6, -7)
+	local TURN = math.pi / 8
+	local function corner(k: number, r: number, y: number): Vector3
+		local a = k / 8 * math.pi * 2 + TURN * 2
+		return base + V(math.cos(a) * r, y, math.sin(a) * r)
+	end
+	-- True for the three sides at the back, which nobody sees.
+	local function back(k: number): boolean
+		return corner(k, 1, 0).Z + corner(k + 1, 1, 0).Z < base.Z * 2 - 0.5
+	end
+	local function ring(y0: number, y1: number, r0: number, r1: number, color: Color3, delay: number, cold: Color3?)
+		for k = 0, 7 do
+			local a, b, c, d = corner(k, r0, y0), corner(k + 1, r0, y0), corner(k, r1, y1), corner(k + 1, r1, y1)
+			local core = base + V(0, (y0 + y1) / 2, 0)
+			if back(k) then continue end
+			face(core, a, b, c, color, delay, cold, 0.2)
+			if (d - c).Magnitude > 0.2 then face(core, b, d, c, color, delay, cold, 0.2) end
+		end
+	end
+	-- Upright slabs around the tower.
+	local function band(y: number, r: number, size: Vector3, color: (number) -> Color3, material: Enum.Material, delay: number)
+		for k = 0, 7 do
+			if back(k) then continue end
+			local mid = (corner(k, r, y) + corner(k + 1, r, y)) / 2
+			block(size, CFrame.lookAt(mid, base + V(0, y, 0)), color(k), material, delay)
+		end
+	end
+	local function radius(y: number): number return 13 - y * 0.088 end
+	ring(0, 45, radius(0), radius(45), WHITE, 0.62)
+	for _, y in { 10.5, 27.5 } do ring(y, y + 8.5, radius(y) + 0.3, radius(y + 8.5) + 0.3, RED, 0.62 - y * 0.004) end
+	-- Something set into one of the tower's faces. side: 1 is front left, 0 is front right.
+	local function inset(side: number, y: number, size: Vector3, color: Color3, material: Enum.Material, delay: number)
+		local a = (side + 0.5) / 8 * math.pi * 2 + TURN * 2
+		local r = radius(y) * math.cos(TURN)
+		local cf = CFrame.new(base + V(math.cos(a) * r, y, math.sin(a) * r)) * CFrame.Angles(0, math.pi / 2 - a, 0) * CFrame.Angles(-0.081, 0, 0)
+		block(size, cf, color, material, delay)
+	end
+	for _, w in { { 1, 14.8 }, { 1, 31.8 }, { 1, 40 }, { 0, 40 } } do
+		inset(w[1], w[2], V(3, 4.8, 1.1), rgb(196, 120, 44), PLAIN, 0.6)
+		inset(w[1], w[2] - 0.1, V(1.8, 3.6, 1.5), LAMP, M.Neon, 0.7)
+	end
+	inset(0, 3.6, V(5.6, 8.4, 1.2), rgb(196, 176, 168), PLAIN, 0.6)
+	inset(0, 3.2, V(3.8, 7.2, 1.7), rgb(92, 44, 48), M.Wood, 0.6)
+
+	-- Gallery with its railing.
+	ring(43.5, 46.5, 9.4, 12.6, IRON, 0.5)
+	band(47.4, 12.6, V(10.6, 2, 1.4), function() return IRON end, PLAIN, 0.5)
+	for k = 0, 7 do
+		local a, b = corner(k, 12.6, 48), corner(k + 1, 12.6, 48)
+		if back(k) and back((k + 7) % 8) then continue end
+		pole(a, a + V(0, 5, 0), 1, IRON, PLAIN, 0.5)
+		pole(a + V(0, 4.4, 0), b + V(0, 4.4, 0), 0.9, IRON, PLAIN, 0.5)
+	end
+	-- Lamp room: bright panes between dark bars.
+	pole(base + V(0, 46, 0), base + V(0, 48, 0), 23, IRON, PLAIN, 0.5)
+	band(53, 7.8, V(6, 11, 0.6), function(k) return if k % 2 == 0 then LAMP else rgb(255, 224, 112) end, M.Neon, 0.7)
+	for k = 0, 7 do
+		local a = corner(k, 7.9, 53)
+		if a.Z < base.Z - 4 then continue end
+		pole(a - V(0, 5.5, 0), a + V(0, 5.5, 0), 0.9, rgb(204, 120, 40), PLAIN, 0.6)
+	end
+	kit.glow(base + V(0, 53, 9), V(2.6, 4.4, 1), rgb(255, 250, 214), 0.7, 4)
+	-- Red roof with a small lantern on top.
+	pole(base + V(0, 57.6, 0), base + V(0, 58.6, 0), 20, rgb(150, 40, 40), PLAIN, 0.4)
+	band(58, 10.5, V(8.6, 1.6, 0.8), function() return rgb(176, 26, 40) end, PLAIN, 0.4)
+	ring(58.6, 65, 10.8, 2.6, RED, 0.35)
+	pole(base + V(0, 64, 0), base + V(0, 67.4, 0), 4, RED, PLAIN, 0.35)
+	ring(67.2, 70.4, 2.9, 0.05, rgb(224, 48, 54), 0.3)
+end
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="31">
+            <Properties>
+              <string name="Name">Mushrooms</string>
+              <string name="Source"><![CDATA[--!strict
+-- Foxglove Fen: the Lantern Caps, giant glowing mushrooms under heavy snow, on rocks beside still water.
+-- Only sides that can be seen from the field are built for the rocks.
+local M = Enum.Material
+local rgb = Color3.fromRGB
+local V = Vector3.new
+
+type Kit = {
+	block: (size: Vector3, cf: CFrame, color: Color3, material: Enum.Material, delay: number, shape: string?) -> BasePart,
+	pole: (a: Vector3, b: Vector3, width: number, color: Color3, material: Enum.Material, delay: number) -> BasePart,
+	tri: (a: Vector3, b: Vector3, c: Vector3, color: Color3, material: Enum.Material, delay: number, cold: Color3?, thick: number?) -> { BasePart },
+	glow: (at: Vector3, size: Vector3, color: Color3, delay: number, light: number?) -> BasePart,
+	SNOW: Color3, ICE: Color3,
+	[string]: any,
+}
+
+local RED, RED_DARK = rgb(232, 84, 84), rgb(196, 58, 70)
+local CREAM, CREAM_DARK = rgb(255, 222, 178), rgb(244, 186, 138)
+local GILL, GILL_DARK = rgb(255, 214, 92), rgb(255, 158, 70)
+local COLD_GILL, COLD_GILL_DARK = rgb(170, 232, 255), rgb(120, 196, 244)
+local ROCK, ROCK_DARK = rgb(104, 88, 124), rgb(78, 66, 100)
+
+return function(at: Vector3, kit: Kit)
+	local rng = Random.new(505)
+	local SNOW = kit.SNOW
+	local SHADE = SNOW:Lerp(rgb(150, 160, 220), 0.3)
+
+	local function round(a: number, r: number, y: number): Vector3
+		return V(math.cos(a) * r, y, math.sin(a) * r)
+	end
+	-- The clearing is level, then slopes down to the field. Height of the ground at a distance in front.
+	local function dip(z: number): number
+		return if z < 12.6 then 0.37 else 0.37 - 0.126 * (z - 12.6)
+	end
+	-- A flat slab whose lower edge runs from p to q and whose upper edge is centred on top.
+	local function panel(p: Vector3, q: Vector3, top: Vector3, thick: number, color: Color3, material: Enum.Material, delay: number)
+		local mid = (p + q) / 2
+		local right = (q - p).Unit
+		local rise = top - mid
+		rise -= right * rise:Dot(right)
+		local up = rise.Unit
+		kit.block(V((q - p).Magnitude * 1.02, rise.Magnitude, thick), CFrame.fromMatrix((mid + mid + rise) / 2, right, up, right:Cross(up)), color, material, delay)
+	end
+
+	-- One side of a tapering column, as two triangles.
+	local function face(a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color3, delay: number)
+		kit.tri(a, b, c, color, M.SmoothPlastic, delay, nil, 0.8)
+		kit.tri(b, c, d, color, M.SmoothPlastic, delay, nil, 0.8)
+	end
+
+	-- foot: where the stem stands, rim: height of the cap's edge above it, r: cap radius, n: sides.
+	local function giant(foot: Vector3, lean: Vector3, rim: number, r: number, n: number, grand: boolean)
+		local hub = foot + lean + V(0, rim, 0)
+		local step = math.pi * 2 / n
+		local edge: { [number]: Vector3 }, shoulder: { [number]: Vector3 }, melt: { [number]: Vector3 } = {}, {}, {}
+		for i = 0, n - 1 do
+			local a = i * step + 0.2
+			edge[i] = hub + round(a, r * rng:NextNumber(0.97, 1.03), -r * 0.08)
+			shoulder[i] = hub + round(a, r * 0.6, r * 0.34)
+			-- The snow hangs down unevenly over the red.
+			local reach = if i % 3 == 0 then 1.01 elseif i % 3 == 1 then 0.84 else 0.92
+			melt[i] = hub + round(a, r * reach, r * (0.42 - (reach - 0.6) * 1.05))
+		end
+		local peak = hub + V(r * 0.06, r * 0.6, 0)
+		local heart = hub + V(0, r * 0.02, 0)
+		for i = 0, n - 1 do
+			local j = (i + 1) % n
+			panel(edge[i], edge[j], (edge[i] + edge[j]):Lerp(shoulder[i] + shoulder[j], 0.62) / 2, r * 0.04, if i % 2 == 0 then RED else RED_DARK, M.SmoothPlastic, 0.5)
+			-- Glowing gills, bright and deep in turn.
+			local lipA, lipB = hub + (edge[i] - hub) * 0.95, hub + (edge[j] - hub) * 0.95
+			if grand then
+				local mid = (lipA + lipB) / 2
+				kit.tri(lipA, mid, heart, GILL, M.Neon, 0.68, COLD_GILL, 0.3)
+				kit.tri(mid, lipB, heart, GILL_DARK, M.Neon, 0.68, COLD_GILL_DARK, 0.3)
+			else
+				kit.tri(lipA, lipB, heart, if i % 2 == 0 then GILL else GILL_DARK, M.Neon, 0.68, if i % 2 == 0 then COLD_GILL else COLD_GILL_DARK, 0.3)
+			end
+			local lift = V(0, r * 0.085, 0)
+			local one, two = shoulder[i] + lift, shoulder[j] + lift
+			kit.tri(one, two, peak + lift, if i % 2 == 0 then SNOW else SHADE, M.SmoothPlastic, 0.2, SNOW, r * 0.05)
+			local tone = if i % 2 == 0 then SHADE else SNOW
+			kit.tri(one, two, melt[i], tone, M.SmoothPlastic, 0.25, SNOW, r * 0.05)
+			kit.tri(two, melt[i], melt[j], tone, M.SmoothPlastic, 0.25, SNOW, r * 0.05)
+		end
+		-- The stem: a narrow waist, flaring to the gills and the ground. Its back is never seen.
+		local sides = 7
+		for i = 0, sides - 1 do
+			local a, b = (i - 0.25) / sides * math.pi * 2, (i + 0.75) / sides * math.pi * 2
+			if math.sin((a + b) / 2) > -0.5 then
+				local tone = if i % 2 == 0 then CREAM else CREAM_DARK
+				local waist = foot + lean * 0.6 + V(0, rim * 0.62, 0)
+				face(foot + round(a, r * 0.31, -1), foot + round(b, r * 0.31, -1), waist + round(a, r * 0.19, 0), waist + round(b, r * 0.19, 0), tone, 0.62)
+				if grand then
+					face(waist + round(a, r * 0.19, 0), waist + round(b, r * 0.19, 0), hub + round(a, r * 0.29, 0), hub + round(b, r * 0.29, 0), tone:Lerp(GILL, 0.3), 0.6)
+				end
+			end
+		end
+		if not grand then kit.pole(foot + lean * 0.5 + V(0, rim * 0.55, 0), hub, r * 0.37, CREAM, M.SmoothPlastic, 0.6) end
+		kit.glow(hub + V(0, -r * 0.05, r * 0.6), V(r * 0.08, 0.4, r * 0.08), GILL, 0.68, if grand then 4 else 3)
+	end
+
+	local function small(foot: Vector3, rim: number, r: number, n: number)
+		local hub = foot + V(0, rim, 0)
+		local top = hub + V(0, r * 0.66, 0)
+		for i = 0, n - 1 do
+			local a, b = i / n * math.pi * 2 + 0.3, (i + 1) / n * math.pi * 2 + 0.3
+			local function drape(k: number, angle: number): Vector3
+				return hub + round(angle, r * (if k % 2 == 0 then 0.95 else 0.8), r * (if k % 2 == 0 then 0.2 else 0.3))
+			end
+			kit.tri(drape(i, a), drape((i + 1) % n, b), top, if i % 2 == 0 then SNOW else SHADE, M.SmoothPlastic, 0.25, SNOW, r * 0.1)
+		end
+		kit.pole(hub, hub + V(0, r * 0.24, 0), r * 2, RED, M.SmoothPlastic, 0.5)
+		kit.glow(hub, V(r * 1.8, r * 0.3, r * 1.8), GILL, 0.68)
+		kit.pole(foot - V(0, 1, 0), hub, r * 0.42, CREAM, M.SmoothPlastic, 0.6)
+		kit.pole(foot - V(0, 1, 0), foot + V(0, rim * 0.3, 0), r * 0.56, CREAM_DARK, M.SmoothPlastic, 0.6)
+	end
+
+	-- A faceted boulder, open at the back, with a slab of snow on top.
+	local function rock(foot: Vector3, w: number, d: number, h: number, turn: number)
+		local n = 6
+		local low: { [number]: Vector3 }, high: { [number]: Vector3 } = {}, {}
+		for i = 0, n - 1 do
+			local a = i / n * math.pi * 2 + turn
+			local k = rng:NextNumber(0.92, 1.08)
+			low[i] = foot + V(math.cos(a) * w * k, -2, math.sin(a) * d * k)
+			high[i] = foot + V(math.cos(a) * w * 0.8, h * rng:NextNumber(0.86, 1), math.sin(a) * d * 0.78)
+		end
+		for i = 0, n - 1 do
+			local j = (i + 1) % n
+			if math.sin((i + 0.5) / n * math.pi * 2 + turn) > -0.3 then
+				local tone = ROCK:Lerp(ROCK_DARK, rng:NextNumber())
+				kit.tri(low[i], low[j], high[i], tone, M.SmoothPlastic, 0.4, nil, 1)
+				kit.tri(low[j], high[i], high[j], tone, M.SmoothPlastic, 0.4, nil, 1)
+			end
+			kit.tri(high[i] + V(0, 0.6, 0) , high[j] + V(0, 0.6, 0), foot + V(0, h * 1.12 + 0.8, 0), if i % 2 == 0 then SNOW else SHADE, M.SmoothPlastic, 0.2, SNOW, 1.8)
+		end
+	end
+
+	-- The water leans a little with the slope, too little to notice, so more of it shows from the field.
+	local TILT = 0.075
+	local function water(z: number): number
+		return dip(35) + 0.8 - TILT * (z - 35)
+	end
+	-- A six sided floe: three crossed slabs of ice with snow on top.
+	local function floe(x: number, z: number, w: number, turn: number)
+		for k = 0, 2 do
+			local cf = CFrame.new(at + V(x, water(z) + 0.3, z)) * CFrame.Angles(TILT, 0, 0) * CFrame.Angles(0, turn + k * math.pi / 3, 0)
+			kit.block(V(w, 1.6, w * 0.577), cf, rgb(128, 206, 236), M.SmoothPlastic, 0.3)
+			kit.block(V(w * 0.95, 0.7, w * 0.548), cf * CFrame.new(0, 1, 0), SNOW, M.SmoothPlastic, 0.2)
+		end
+	end
+
+	for _, s in { V(-46, 30, 15), V(-33, 32, 20), V(-17, 33, 21), V(0, 32, 22), V(17, 33, 20), V(31, 31, 16) } do
+		local lake = kit.block(V(3, s.Z, s.Z), CFrame.new(at + V(s.X, water(s.Y) - 1.5, s.Y)) * CFrame.Angles(TILT, 0, 0) * CFrame.Angles(0, 0, math.pi / 2),
+			rgb(74, 88, 158), M.SmoothPlastic, 0.35, "cylinder")
+		lake.Reflectance = 0.25
+	end
+
+	rock(at + V(2, 0, -2), 26, 14, 8, 0.2)
+	rock(at + V(-27, 0, 6), 15, 9, 4.5, 0.5)
+	rock(at + V(31, 0, 2), 15, 11, 5, 0.1)
+	local stump = CFrame.new(at + V(14, 3, 10)) * CFrame.Angles(-0.12, 0.85, 0.1)
+	kit.block(V(14, 11, 11), stump, ROCK_DARK, M.SmoothPlastic, 0.4)
+	kit.block(V(14.6, 1.6, 11.6), stump * CFrame.new(0, 5.8, 0), SNOW, M.SmoothPlastic, 0.2)
+
+	giant(at + V(1, 7, -4), V(2, 0, 0), 37, 31, 11, true)
+	giant(at + V(33, 5, 1), V(-1, 0, 0), 20, 18, 8, false)
+	small(at + V(-30, 5, 6), 9, 9.5, 7)
+	small(at + V(-40, 4, 7), 4, 3, 5)
+	small(at + V(41, 5, 7), 6, 4, 5)
+	small(at + V(-19, 6, 0), 13, 6, 6)
+	small(at + V(-12, 8, -10), 19, 7, 6)
+	small(at + V(14, 9, 9), 7, 5.5, 6)
+
+	-- The lamplight of the gills lies on the water.
+	for _, s in { V(-11, 36, 9), V(1, 30, 9), V(-31, 35, 7) } do
+		kit.block(V(s.Z, 0.5, 2.4), CFrame.new(at + V(s.X, water(s.Y), s.Y)), rgb(226, 142, 96), M.SmoothPlastic, 0.4, "ball")
+	end
+	floe(-22, 33, 10, 0.2)
+	floe(-7, 30, 7, 0.7)
+	floe(9, 35, 12, 0.4)
+	floe(25, 31, 9, 0.1)
+end
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="32">
+            <Properties>
+              <string name="Name">Tree</string>
+              <string name="Source"><![CDATA[--!strict
+-- Cloverdown: a giant old tree of braided trunks under tiers of pale blossom.
+-- Its left half is still warm, its right half already carries snow and icicles.
+local M = Enum.Material
+local V = Vector3.new
+local rgb = Color3.fromRGB
+
+type Kit = {
+	block: (Vector3, CFrame, Color3, Enum.Material, number, string?) -> BasePart,
+	tri: (Vector3, Vector3, Vector3, Color3, Enum.Material, number, Color3?, number?) -> { BasePart },
+	glow: (Vector3, Vector3, Color3, number, number?) -> BasePart,
+	sparks: (BasePart, Color3, number, number) -> (),
+	SNOW: Color3, ICE: Color3, STONE: Color3, BARK: Color3,
+	[string]: any,
+}
+
+local CREAM = rgb(255, 232, 206)
+local WHITE = rgb(250, 240, 240)
+local LILAC = rgb(214, 218, 248)
+local GRASS = rgb(116, 166, 62)
+
+return function(at: Vector3, kit: Kit)
+	local rng = Random.new(11)
+	local block, tri = kit.block, kit.tri
+	local SMOOTH = M.SmoothPlastic
+	local barkWarm = kit.BARK:Lerp(rgb(214, 172, 146), 0.85)
+	local barkCold = kit.BARK:Lerp(rgb(186, 176, 204), 0.85)
+
+	-- 0 on the warm left side, 1 on the frozen right side.
+	local function chill(x: number): number
+		return math.clamp(x / 60 + 0.5, 0, 1)
+	end
+	local function late(x: number, base: number): number
+		return base - chill(x) * 0.15
+	end
+	local function barkAt(x: number, shade: number): Color3
+		return barkWarm:Lerp(barkCold, chill(x)):Lerp(Color3.new(0, 0, 0), shade)
+	end
+
+	-- One muscle of wood: a long egg reaching deep into its neighbours, so no joint shows.
+	local function sinew(a: Vector3, b: Vector3, width: number, color: Color3, delay: number)
+		block(V(width, width, (b - a).Magnitude * 2.7), CFrame.lookAt(at + (a + b) / 2, at + b), color, SMOOTH, delay, "ball")
+	end
+	-- Limbs: a smooth curve through the points, thinning from one width to the next.
+	local function limb(points: { Vector3 }, widths: { number }, steps: number, shade: number, snowFrom: number?)
+		local n = #points
+		local last, lastWidth = points[1], widths[1]
+		for i = 1, n - 1 do
+			local p0, p1, p2, p3 = points[math.max(1, i - 1)], points[i], points[i + 1], points[math.min(n, i + 2)]
+			for k = 1, steps do
+				local u = k / steps
+				local p = (p1 * 2 + (p2 - p0) * u + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (u * u) + (p1 * 3 - p0 - p2 * 3 + p3) * (u * u * u)) * 0.5
+				local width = widths[i] + (widths[i + 1] - widths[i]) * u
+				local w = (lastWidth + width) / 2
+				local along = (p - last).Unit
+				sinew(last, p, w * 1.06, barkAt(p.X, shade), late(p.X, 0.62))
+				-- Snow settles on the upper side of limbs that lie flat enough.
+				if snowFrom and p.X > snowFrom and math.abs(along.Y) < 0.6 then
+					local lift = V(0, w * 0.26, 0)
+					sinew(last + lift, p + lift, w * 0.9, kit.SNOW, 0)
+				end
+				last, lastWidth = p, width
+			end
+		end
+	end
+	local function around(degrees: number, r: number, y: number): Vector3
+		local a = math.rad(degrees)
+		return V(math.cos(a) * r, y, math.sin(a) * r * 0.85)
+	end
+
+	-- The mound, green on the left and white on the right.
+	block(V(96, 20, 66), CFrame.new(at + V(-6, -2, 0)), GRASS, M.Grass, 0.45, "ball")
+	block(V(82, 19.4, 62), CFrame.new(at + V(19, -1.7, 1)), kit.SNOW, SMOOTH, 0, "ball")
+
+	-- Braided trunks. Each one starts as a root, winds around the middle and leaves as a branch.
+	-- Angles: 0 is right, 90 is towards the field, 180 is left.
+	local function strand(root: number, reach: number, twist: number, width: number, shade: number, out: { Vector3 })
+		local points = {
+			around(root - 8, reach, 0.5), around(root, reach * 0.62, 6.5), around(root + 10, 13, 12),
+			around(root + twist * 0.55, 6.6, 20), around(root + twist, 5.8, 29),
+		}
+		local widths = { 2.4, 4.6, 7.2, 8.4, 7.4 }
+		for i, p in out do
+			table.insert(points, p)
+			table.insert(widths, 6.2 - i * (4.2 / #out))
+		end
+		for i in widths do widths[i] *= width end
+		limb(points, widths, 2, shade, 12)
+	end
+	strand(46, 44, 92, 1.12, 0, { V(-17, 35, 5), V(-34, 44, 3) }) -- crosses in front, to the upper left
+	strand(122, 43, -78, 0.98, 0.2, { V(16, 36, 6), V(33, 46, 3) }) -- to the upper right
+	strand(150, 45, 50, 0.9, 0.08, { V(-20, 30, -2), V(-46, 33, 2) }) -- low left
+	strand(16, 46, -40, 0.92, 0.12, { V(20, 31, -3), V(47, 35, 1) }) -- low right
+	strand(192, 38, 70, 0.95, 0.16, { V(-7, 42, -3), V(-14, 63, 0) }) -- up into the crown
+	strand(335, 38, 75, 0.95, 0.14, { V(6, 42, 0), V(14, 63, 0) })
+	strand(262, 32, 60, 0.9, 0.2, { V(-8, 33, -16) })
+	-- More roots between them, and forks.
+	limb({ around(84, 41, 0), around(86, 26, 6), around(90, 13, 11), around(112, 6.5, 20) }, { 2, 4, 6, 5 }, 2, 0.06, 12)
+		limb({ around(128, 47, 0), around(130, 29, 5), around(134, 13, 10), around(140, 7, 17) }, { 2, 4, 6, 5 }, 2, 0)
+	limb({ around(172, 46, 0), around(172, 28, 5), around(170, 12, 10) }, { 2, 4, 6 }, 2, 0.12)
+	limb({ around(4, 48, 0), around(6, 28, 5), around(8, 12, 10) }, { 2, 4, 6 }, 2, 0.12, 12)
+	limb({ V(0, 24, 1), V(-6, 34, 9), V(-8, 43, 14) }, { 7, 4.4, 2.4 }, 2, 0.06)
+	limb({ V(1, 30, 1), V(2, 44, 2), V(0, 63, 3) }, { 6, 4.6, 3 }, 2, 0.04)
+	limb({ V(-19, 36, 5), V(-24, 42, 8), V(-26, 48, 9) }, { 4, 3, 2 }, 1, 0.08)
+	limb({ V(17, 36, 6), V(21, 42, 9), V(22, 49, 10) }, { 4, 3, 2 }, 1, 0.08)
+	block(V(15, 22, 13), CFrame.new(at + V(0, 24, 0)), barkAt(0, 0.3), SMOOTH, 0.6, "ball") -- fills the gaps of the braid
+
+	-- Blossom: a flat cushion shingled with pointed leaves that droop at the rim.
+	local function blossom(center: Vector3, rx: number, ry: number, rz: number, leaf: number, snow: boolean?)
+		local tone = CREAM:Lerp(WHITE, math.clamp(chill(center.X) * 2, 0, 1)):Lerp(LILAC, math.clamp(chill(center.X) * 2 - 1, 0, 1))
+		block(V(rx * 1.74, ry * 1.2, rz * 1.74), CFrame.new(at + center + V(0, ry * 0.12, 0)), tone:Lerp(rgb(232, 184, 190), 0.2), SMOOTH, late(center.X, 0.45), "ball")
+		-- { height angle, leaf count, lean }
+		local rows = { { -0.95, 0.5, 1.3 }, { -0.4, 0.86, 1 }, { 0.12, 0.92, 0.8 }, { 0.62, 0.62, 0.5 }, { 1.1, 0.3, 0.15 } }
+		local round = math.pi * (rx + rz)
+		for r, row in rows do
+			if (snow and r >= 4) or (leaf < 6 and (r == 1 or r == 5)) then continue end
+			local count = math.max(4, math.floor(round * row[2] / (leaf * 1.36)))
+			for k = 1, count do
+				local a = (k + r * 0.5 + rng:NextNumber(-0.2, 0.2)) / count * math.pi * 2
+				local e = row[1] + rng:NextNumber(-0.1, 0.1)
+				local flat = V(math.cos(a) * rx, 0, math.sin(a) * rz)
+				local spot = center + flat * (math.cos(e) * 0.95) + V(0, math.sin(e) * ry, 0)
+				local out = V(math.cos(a) / rx, 0, math.sin(a) / rz).Unit
+				local down = (out * math.cos(row[3] + 0.2) - V(0, math.sin(row[3] + 0.2), 0)).Unit
+				local side = V(0, 1, 0):Cross(out).Unit
+				local x, z = (down + side).Unit, (side - down).Unit -- a corner of the square points outwards
+				local s = leaf * rng:NextNumber(0.86, 1.2)
+				local color = tone:Lerp(if rng:NextNumber() < 0.5 then rgb(255, 255, 255) else rgb(238, 206, 212), rng:NextNumber(0, 0.4))
+				block(V(s, 0.9, s), CFrame.fromMatrix(at + spot, x, z:Cross(x), z) * CFrame.Angles(rng:NextNumber(-0.22, 0.22), 0, rng:NextNumber(-0.22, 0.22)),
+					color, SMOOTH, late(spot.X, 0.4) - spot.Y * 0.001)
+			end
+		end
+		if snow then
+			block(V(rx * 1.8, ry * 1.5, rz * 1.8), CFrame.new(at + center + V(0, ry * 0.42, 0)), kit.SNOW, SMOOTH, 0, "ball")
+			block(V(rx * 1.1, ry * 1.1, rz * 1.2), CFrame.new(at + center + V(-rx * 0.24, ry * 0.78, 0)), kit.SNOW, SMOOTH, 0, "ball")
+		end
+	end
+	blossom(V(0, 63, 0), 27, 9.5, 20, 6.9)
+	blossom(V(-33, 48, 3), 21, 7.5, 16, 6.6)
+	blossom(V(30, 50, 3), 22, 7, 16, 6.6, true)
+	blossom(V(-7, 43, 16), 14, 4.6, 9, 5.8)
+	blossom(V(-50, 34, 3), 12, 4.4, 10, 5.8)
+	blossom(V(50, 36, 2), 12, 4.2, 10, 5.8, true)
+	blossom(V(-24, 32, -16), 14, 4, 9, 6.4)
+	blossom(V(24, 33, -16), 14, 4, 9, 6.4)
+
+	-- Icicles under the frozen side.
+	for _, spike in {
+		{ 14, 44, 13, 8 }, { 20, 43.5, 16, 11 }, { 27, 43, 17, 6 }, { 38, 43.5, 15, 7 }, { 45, 44, 11, 10 }, { 49.5, 45.5, 6, 6 },
+		{ 42, 32.5, 9, 10 }, { 47, 32, 11, 6 }, { 51, 32, 11, 8 }, { 55, 32.5, 9, 11 }, { 59, 33.5, 5, 7 }, { 25, 30.5, -7, 8 },
+	} do
+		local x, y, z, long = spike[1], spike[2], spike[3], spike[4]
+		local w = 0.7 + long * 0.1
+		tri(at + V(x - w, y, z), at + V(x + w, y, z), at + V(x, y - long, z), kit.ICE:Lerp(kit.SNOW, rng:NextNumber(0.1, 0.5)), SMOOTH, 0, nil, w)
+	end
+
+	-- Boulders on the mound, with snow on the right ones.
+	local function boulder(x: number, z: number, s: number, turn: number)
+		local y = 7.6 * math.max(0, 1 - (x / 46) ^ 2 - (z / 31) ^ 2) - 0.5
+		local color = kit.STONE:Lerp(rgb(190, 164, 166), 0.65)
+		local cf = CFrame.new(at + V(x, y + 1.6 * s, z)) * CFrame.Angles(0, turn, 0)
+		block(V(9, 4.4, 6) * s, cf * CFrame.Angles(0.45, 0, 0.1), color, SMOOTH, late(x, 0.55))
+		block(V(6.4, 5, 7.6) * s, cf * CFrame.new(V(1.5, -0.5, 0) * s) * CFrame.Angles(-0.35, 0.7, -0.4), color:Lerp(Color3.new(0, 0, 0), 0.08), SMOOTH, late(x, 0.55))
+		if x > 0 then
+			block(V(10.5, 2.8, 8.4) * s, cf * CFrame.new(V(0.4, 2.4, 0) * s) * CFrame.Angles(0.1, 0, 0.02), kit.SNOW, SMOOTH, 0, "ball")
+		end
+	end
+	boulder(-8, 31, 1.1, 0.3)
+	boulder(7, 32, 1.5, -0.2)
+	boulder(-34, 24, 0.9, 0.7)
+	boulder(27, 30, 0.9, 0.5)
+	boulder(-20, 33, 0.7, -0.4)
+
+	-- Late light caught inside the left crown, and petals drifting out of it.
+	kit.glow(at + V(-32, 49, 3), V(3, 3, 3), rgb(255, 196, 128), 0.55, 1.6)
+	kit.sparks(kit.glow(at + V(0, 64, 0), V(3, 3, 3), rgb(255, 214, 170), 0.55), rgb(255, 236, 224), 5, 4)
+end
+]]></string>
+            </Properties>
+          </Item>
+        </Item>
+        <Item class="ModuleScript" referent="33">
           <Properties>
             <string name="Name">Plants</string>
             <string name="Source"><![CDATA[--!strict
 -- Renders the field as seen from first person, in two layers.
 --
--- Far layer, every cell: a stalk, a head and a snow tile (hidden until frozen). Static.
--- Near layer: a pool of detail rigs (petals, bells, leaves, grass) that add to the far parts of
--- the cells around the camera. When you walk, rigs are taken from behind you and reused ahead.
+-- Far layer, every cell: a stalk, a head and a trim part (second tier, seed disc or glowing eye)
+-- that keeps the flower's outline. When a plant freezes, its trim part becomes its snow tile.
+-- Detail layer: pools of rigs that add to the far parts of the cells around the camera. The
+-- nearest cells get "full" rigs (bloom, leaves, grass), a ring around them "bloom" rigs. When you
+-- walk, rigs are taken from behind you and reused ahead.
 --
--- Part budget with GRID = 64 and at most MAX_PIECES (20) parts per rig:
---   far   4096 x 3 + 1 turf                    = 12289 (4096 of them invisible until frozen)
---   near  377 rigs x 20 = 7540 on desktop, 149 rigs x 20 = 2980 on phones
+-- Part budget with GRID = 64:
+--   far     4096 x 3 + 1 turf = 12289
+--   detail  at most DETAIL_PARTS: 6780 on desktop, 2680 on phones. The ring of bloom rigs is as
+--           wide as that budget allows for the meadow's flower.
 -- Only native part shapes, no SpecialMesh, no shadows. Per frame work is limited to plants near
 -- the camera (half of them each frame) and to a capped number of freezing plants.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -3198,13 +4821,16 @@ local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Co
 local Effects = require(script.Parent.Effects)
 
 local PHONE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
-local DETAIL_CELLS = if PHONE then 7 else 11 -- radius of the near layer
+local DETAIL_CELLS = if PHONE then 11 else 16 -- widest radius of the detail layer
+local FULL_RIGS = if PHONE then 81 else 253 -- cells within 5 or 9 cells of the camera
+local DETAIL_PARTS = if PHONE then 2680 else 6780
+-- Meadows with a big landmark get a slightly smaller detail layer, so their total stays the same.
+local DETAIL_LESS: { [string]: number } = if PHONE then { clover = 40, sunflower = 350, ember = 30 } else { sunflower = 620 }
 local SWAY_RADIUS = if PHONE then 16 else 25 -- studs
 local ANIMATE_RADIUS = if PHONE then 48 else 75 -- studs; farther plants just change colour
 local MAX_ANIMATED = if PHONE then 50 else 130 -- plants animated in one frame
 local MAX_FLIPS = if PHONE then 120 else 250 -- plants that change without animation, per frame
 local NEW_RIGS, MOVED_RIGS = 5, 14 -- per frame
-local MAX_PIECES = 20
 local LOAD_SLICE = 0.007 -- seconds of building per frame
 
 local FREEZE_TIME = 0.75
@@ -3215,31 +4841,38 @@ local BRUSH_RADIUS = 4.5 -- plants lean out of your way
 local ICE = Color3.fromRGB(178, 226, 255)
 local ICE_DEEP = Color3.fromRGB(104, 164, 218)
 local SNOW = Color3.fromRGB(234, 243, 255)
+local PARKED = CFrame.new(0, -60, 0) -- unused rigs wait here
 local FLASH = Color3.new(1, 1, 1)
-local CLASSES = { 0.84, 1, 1.16 } -- plant sizes
+local CLASSES = { 0.5, 0.74, 0.98, 1.22 } -- plant sizes
 
-local BALL, BLOCK, ROUND, WEDGE = Enum.PartType.Ball, Enum.PartType.Block, Enum.PartType.Cylinder, Enum.PartType.Wedge
+local BLOCK, ROUND, WEDGE = Enum.PartType.Block, Enum.PartType.Cylinder, Enum.PartType.Wedge
 local PLAIN, FROZEN = Enum.Material.SmoothPlastic, Enum.Material.Ice
 
 type Role = "stem" | "leaf" | "head" | "accent" | "glow" | "crystal"
 type Piece = { shape: Enum.PartType, size: Vector3, offset: CFrame, role: Role }
 type Look = { shape: Enum.PartType, far: Vector3, near: Vector3, offset: CFrame }
-type Species = { head: Look, pieces: { Piece } }
+type Trim = { shape: Enum.PartType, size: Vector3, offset: CFrame, role: Role }
+type Species = {
+	head: Look, trim: Trim, pieces: { Piece },
+	bloom: number, -- the first `bloom` pieces make a bloom rig
+	roll: number, -- how far the head is turned from one plant size to the next
+}
 type Sized = {
-	height: number, headFar: Vector3, headNear: Vector3, headOffset: CFrame,
+	height: number, headFar: Vector3, headNear: Vector3, headOffset: CFrame, trimSize: Vector3, trimOffset: CFrame,
 	sizes: { Vector3 }, offsets: { CFrame }, rise: { number },
 }
-type Rig = { parts: { Part }, owner: Plant?, class: number, shade: number, frozen: boolean? }
+type Rig = { parts: { Part }, full: boolean, owner: Plant?, class: number, shade: number, frozen: boolean? }
 type Plant = {
 	base: Vector3, yaw: number, lean: number, phase: number, class: number, shade: number,
 	tiltX: number, tiltZ: number, stage: number, -- 0 alive, 1 freezing, 2 frozen
 	startAt: number, instant: boolean, progress: number,
-	stalk: Part, head: Part, tile: Part, tileSize: number, round: boolean, rig: Rig?,
+	stalk: Part, head: Part, rig: Rig?,
+	tile: Part, tileAt: CFrame, tileSize: number, laid: boolean, round: boolean, -- not laid: the tile part is the trim
 }
 
 local Plants = {}
 local plants: { Plant } = {}
-local rigs: { Rig } = {}
+local fullRigs: { Rig }, bloomRigs: { Rig } = {}, {}
 local active: { Plant } = {}
 local loaded = false
 local loadId = 0
@@ -3272,6 +4905,7 @@ for z = -DETAIL_CELLS, DETAIL_CELLS do
 	end
 end
 table.sort(around, function(a: { d: number }, b: { d: number }) return a.d < b.d end)
+local detailCells = 0 -- how many of these cells get a rig in the current meadow
 
 ---------------------------------------------------------------------------------------------------
 -- Flowers. Built at size 1 with the root at the origin; h is the height of the bloom.
@@ -3285,112 +4919,42 @@ local function species(id: string, h: number): Species
 	local function add(shape: Enum.PartType, size: Vector3, offset: CFrame, role: Role)
 		table.insert(pieces, { shape = shape, size = size, offset = offset, role = role })
 	end
-	local function ball(d: number, at: CFrame, role: Role) add(BALL, Vector3.new(d, d, d), at, role) end
+	local function box(x: number, y: number, z: number, at: CFrame, role: Role) add(BLOCK, Vector3.new(x, y, z), at, role) end
 	local function disc(d: number, thick: number, at: CFrame, role: Role) add(ROUND, Vector3.new(thick, d, d), at * UPRIGHT, role) end
 	-- A pointed leaf rising from `at`, `out` radians away from upright.
 	local function blade(length: number, width: number, at: CFrame, out: number, role: Role)
-		add(WEDGE, Vector3.new(0.07, length, width), at * CFrame.Angles(out, 0, 0) * CFrame.new(0, length / 2, 0) * CFrame.Angles(0, math.pi / 2, 0), role)
+		add(WEDGE, Vector3.new(0.09, length, width), at * CFrame.Angles(out, 0, 0) * CFrame.new(0, length / 2, 0) * CFrame.Angles(0, math.pi / 2, 0), role)
 	end
 	local function ring(angle: number, radius: number, y: number): CFrame
 		return CFrame.new(0, y, 0) * CFrame.Angles(0, angle, 0) * CFrame.new(0, 0, radius)
 	end
+	-- `count` flat points around `at`, each `reach` long from the middle. One wedge makes a whole
+	-- point: its sharp corner is the tip and its square corner hides under the next point.
+	-- `lift` tilts every other point, so neighbours catch the light differently.
+	local function star(count: number, reach: number, tip: number, thick: number, lift: number, at: CFrame, role: Role)
+		local half, notch = tip / 2, math.tan(math.pi / count)
+		local leg = notch / (math.sin(half) + notch * math.cos(half)) * reach
+		local width = leg * math.tan(tip)
+		local along = Vector3.new(math.sin(half), 0, math.cos(half))
+		local across = Vector3.new(-math.cos(half), 0, math.sin(half))
+		for k = 1, count do
+			local middle = Vector3.new(0, 0, reach) - along * (leg / 2) - across * (width / 2)
+			add(WEDGE, Vector3.new(thick, leg, width),
+				at * CFrame.Angles(0, k / count * TURN, 0) * CFrame.Angles(if k % 2 == 0 then lift else -lift, 0, 0) * CFrame.fromMatrix(middle, Vector3.new(0, -1, 0), along, across), role)
+		end
+	end
 	-- A thin side stem from the ground; returns the frame of its tip.
 	local function shoot(angle: number, length: number, out: number): CFrame
 		local root = ring(angle, 0.12, 0) * CFrame.Angles(out, 0, 0)
-		add(BLOCK, Vector3.new(0.09, length, 0.09), root * CFrame.new(0, length / 2, 0), "stem")
+		box(0.12, length, 0.12, root * CFrame.new(0, length / 2, 0), "stem")
 		return root * CFrame.new(0, length, 0)
 	end
-	local function grass(count: number, length: number)
+	-- Broad pointed leaves around the foot of the plant.
+	local function grass(count: number, length: number, width: number)
 		for k = 1, count do
-			blade(length * rng:NextNumber(0.75, 1.2), rng:NextNumber(0.4, 0.7),
-				ring(k / count * TURN + rng:NextNumber(-0.5, 0.5), rng:NextNumber(0.35, 1.35), -0.05), rng:NextNumber(0.1, 0.55), "leaf")
+			blade(length * rng:NextNumber(0.75, 1.2), width * rng:NextNumber(0.75, 1.25),
+				ring(k / count * TURN + rng:NextNumber(-0.5, 0.5), rng:NextNumber(0.3, 1.1), -0.05), rng:NextNumber(0.1, 0.55), "leaf")
 		end
-	end
-
-	local top = CFrame.new(0, h, 0)
-	local head: Look
-
-	if id == "poppy" then
-		-- Open cup of four round petals, a nodding bud and a crowned seed pod.
-		top *= CFrame.Angles(0.35, 0, 0)
-		head = { shape = ROUND, far = Vector3.new(0.4, 1.9, 1.9), near = Vector3.new(0.16, 1.1, 1.1), offset = top * UPRIGHT }
-		for k = 0, 3 do
-			local lift = if k % 2 == 0 then 0.16 else 0.24
-			disc(1.3, 0.07, top * CFrame.Angles(0, k * TURN / 4, 0) * CFrame.new(0, lift, 0.55) * CFrame.Angles(-0.6, 0, 0), "head")
-		end
-		ball(0.52, top * CFrame.new(0, 0.2, 0), "accent")
-		ball(0.42, shoot(2.2, h * 0.72, 0.28), "leaf")
-		local pod = shoot(4.4, h * 0.85, 0.24)
-		ball(0.4, pod, "leaf")
-		disc(0.46, 0.08, pod * CFrame.new(0, 0.2, 0), "accent")
-		grass(8, 1.4)
-	elseif id == "sunflower" then
-		-- Big face of twelve pointed rays: three thin squares turned against each other.
-		top *= CFrame.Angles(1.05, 0, 0)
-		head = { shape = ROUND, far = Vector3.new(0.2, 2.4, 2.4), near = Vector3.new(0.12, 2, 2), offset = top * UPRIGHT }
-		for k = 0, 2 do
-			add(BLOCK, Vector3.new(1.95, 0.05, 1.95), top * CFrame.new(0, 0.03 + k * 0.03, 0) * CFrame.Angles(0, k * TURN / 12, 0), "head")
-		end
-		disc(1.25, 0.24, top * CFrame.new(0, 0.12, 0), "accent")
-		disc(1.1, 0.16, top * CFrame.new(0, -0.12, 0), "leaf")
-		for k = 0, 1 do
-			disc(1.15, 0.06, ring(k * math.pi + 1.3, 0.6, h * (0.38 + k * 0.17)) * CFrame.Angles(0.35, 0, 0), "leaf")
-		end
-		local small = shoot(1.9, h * 0.6, 0.3) * CFrame.Angles(0.5, -1.9, 0)
-		disc(1.15, 0.1, small, "head")
-		disc(0.6, 0.18, small * CFrame.new(0, 0.05, 0), "accent")
-		grass(6, 1.8)
-	elseif id == "lavender" then
-		-- A sheaf of slim spikes with whorls of florets.
-		head = { shape = ROUND, far = Vector3.new(h * 0.5, 0.56, 0.56), near = Vector3.new(h * 0.5, 0.28, 0.28), offset = CFrame.new(0, h * 0.8, 0) * UPRIGHT }
-		for k = 0, 3 do
-			disc(0.64 - k * 0.09, 0.24, CFrame.new(0, h * (0.62 + k * 0.125), 0) * CFrame.Angles(0.12, k, 0), "head")
-		end
-		blade(0.6, 0.36, CFrame.new(0, h * 0.99, 0), 0.08, "accent")
-		for k = 0, 3 do
-			local tip = shoot(k * TURN / 4 + 0.4, h * (0.5 + k % 2 * 0.16), 0.2 + k * 0.05)
-			disc(0.32, h * 0.4, tip * CFrame.new(0, h * 0.12, 0), "head")
-		end
-		grass(5, 1.5)
-	elseif id == "foxglove" then
-		-- A tall spire hung with bells, largest at the bottom.
-		head = { shape = ROUND, far = Vector3.new(h * 0.52, 0.85, 0.85), near = Vector3.new(h * 0.46, 0.17, 0.17), offset = CFrame.new(0, h * 0.78, 0) * UPRIGHT }
-		for k = 0, 5 do
-			local s = 1.1 - k * 0.13
-			local bell = ring(k * 2.4, 0.04, h * (0.6 + k * 0.075)) * CFrame.Angles(2.45, 0, 0)
-			disc(0.52 * s, 0.7 * s, bell * CFrame.new(0, 0.4 * s, 0), "head")
-			disc(0.74 * s, 0.14 * s, bell * CFrame.new(0, 0.76 * s, 0), "accent")
-		end
-		blade(0.75, 0.3, CFrame.new(0, h * 0.96, 0), 0.12, "head")
-		grass(5, 2)
-	elseif id == "ember" then
-		-- A flame: pointed petals around a glowing core, with coals on side shoots.
-		head = { shape = BLOCK, far = Vector3.new(1.05, 1.05, 1.05), near = Vector3.new(0.5, 0.5, 0.5),
-			offset = CFrame.new(0, h, 0) * CFrame.Angles(0.615, 0, math.pi / 4) }
-		for k = 0, 5 do
-			local inner = k % 2 == 0
-			blade(if inner then 1.75 else 1.25, 0.72, ring(k * TURN / 6, 0.22, h - 0.35), if inner then 0.22 else 0.62, "head")
-		end
-		ball(0.62, CFrame.new(0, h + 0.12, 0), "glow")
-		for k = 0, 1 do
-			ball(0.38, shoot(k * 2.6 + 0.8, h * (0.62 - k * 0.14), 0.36), "glow")
-		end
-		grass(7, 1.4)
-	else
-		-- Clover: round pompom of pointed florets over three-part leaves.
-		head = { shape = BALL, far = Vector3.new(1.25, 1.25, 1.25), near = Vector3.new(0.72, 0.72, 0.72), offset = top }
-		for k = 0, 5 do
-			blade(0.86, 0.78, ring(k * TURN / 6, 0.1, h - 0.22), if k % 2 == 0 then 1.15 else 0.5, "head")
-		end
-		disc(0.62, 0.16, top * CFrame.new(0, -0.3, 0), "accent")
-		ball(0.72, shoot(2.6, h * 0.62, 0.4), "head")
-		for t = 0, 1 do
-			local hub = ring(t * 2.8 + 0.6, 0.75, h * (0.24 + t * 0.12)) * CFrame.Angles(0.2, 0, 0)
-			for k = 0, 2 do
-				disc(0.74, 0.06, hub * CFrame.Angles(0, k * TURN / 3, 0) * CFrame.new(0, 0.02 * k, 0.36) * CFrame.Angles(-0.2, 0, 0), "leaf")
-			end
-		end
-		grass(3, 1)
 	end
 
 	-- Ice that breaks out of the ground when the plant freezes.
@@ -3398,8 +4962,108 @@ local function species(id: string, h: number): Species
 		local length = 1.7 - k * 0.5
 		add(WEDGE, Vector3.new(0.42, length, 0.5), ring(k * 2.7 + 1, 0.55, 0) * CFrame.Angles(0.35, k, 0) * CFrame.new(0, length / 2 - 0.1, 0), "crystal")
 	end
-	assert(#pieces <= MAX_PIECES, "too many parts per plant")
-	return { head = head, pieces = pieces }
+
+	local top = CFrame.new(0, h, 0)
+	local head: Look
+	local trim: Trim
+	local bloom = 0
+	local roll = 0
+
+	if id == "poppy" then
+		-- Open cup of broad petals around a black centre.
+		top *= CFrame.Angles(0.3, 0, 0)
+		-- An upside-down wedge: flat rim, sloping underside.
+		head = { shape = WEDGE, far = Vector3.new(1.75, 0.8, 1.75), near = Vector3.new(1.15, 0.14, 1.15), offset = top * CFrame.Angles(0, 0, math.pi) }
+		trim = { shape = BLOCK, size = Vector3.new(0.65, 0.3, 0.65), offset = top * CFrame.new(0, 0.45, 0), role = "accent" }
+		for k = 0, 5 do
+			box(1.05, 0.12, 0.9, top * CFrame.Angles(0, k * TURN / 6, 0) * CFrame.new(0, 0.28, 0.76) * CFrame.Angles(-0.75, 0, 0), "head")
+		end
+		disc(0.58, 0.36, top * CFrame.new(0, 0.2, 0), "accent")
+		bloom = #pieces
+		local bud = shoot(2.2, h * 0.7, 0.3)
+		box(0.4, 0.5, 0.4, bud, "head")
+		grass(6, 1.15, 0.6)
+	elseif id == "sunflower" then
+		-- Eight chunky pointed petals around a big brown face.
+		top *= CFrame.Angles(1.05, 0, 0)
+		head = { shape = BLOCK, far = Vector3.new(2.1, 0.2, 2.1), near = Vector3.new(1.4, 0.16, 1.4), offset = top * CFrame.Angles(0, math.pi / 4, 0) }
+		roll = 0.45
+		trim = { shape = ROUND, size = Vector3.new(0.3, 1.2, 1.2), offset = top * CFrame.new(0, 0.12, 0) * UPRIGHT, role = "accent" }
+		star(8, 1.55, math.rad(62), 0.24, 0.05, top, "head")
+		disc(1.35, 0.3, top * CFrame.new(0, 0.1, 0), "accent")
+		bloom = #pieces
+		disc(1.2, 0.2, top * CFrame.new(0, -0.16, 0), "leaf")
+		for k = 0, 1 do
+			box(0.8, 0.1, 1.25, ring(k * math.pi + 1.3, 0.75, h * (0.42 + k * 0.14)) * CFrame.Angles(0.35, 0, 0), "leaf")
+		end
+		grass(3, 1.35, 0.75)
+	elseif id == "lavender" then
+		-- A spike of stacked blocks, each turned against the one below, with a smaller spike beside it.
+		head = { shape = BLOCK, far = Vector3.new(0.44, h * 0.56, 0.44), near = Vector3.new(0.4, h * 0.5, 0.4), offset = CFrame.new(0, h * 0.86, 0) }
+		trim = { shape = BLOCK, size = Vector3.new(0.74, h * 0.3, 0.74), offset = CFrame.new(0, h * 0.76, 0) * CFrame.Angles(0, 0.7, 0), role = "head" }
+		for k = 0, 4 do
+			local w = 0.76 - k * k * 0.026
+			box(w, 0.34, w, CFrame.new(0, h * 0.62 + k * 0.4, 0) * CFrame.Angles(0, k * 0.8, 0), "head")
+		end
+		bloom = #pieces
+		local tip = shoot(0.8, h * 0.5, 0.3)
+		for k = 0, 2 do
+			local w = 0.6 - k * 0.12
+			box(w, 0.3, w, tip * CFrame.new(0, k * 0.34, 0) * CFrame.Angles(0, k * 0.75, 0), "head")
+		end
+		grass(6, 1.25, 0.6)
+	elseif id == "foxglove" then
+		-- A tall spire hung with flared bells, largest at the bottom.
+		head = { shape = WEDGE, far = Vector3.new(0.7, h * 0.56, 0.6), near = Vector3.new(0.2, h * 0.5, 0.2), offset = CFrame.new(0, h * 0.78, -0.2) }
+		trim = { shape = WEDGE, size = Vector3.new(0.95, h * 0.44, 0.6), offset = CFrame.new(0, h * 0.7, 0.3) * CFrame.Angles(0, math.pi, 0), role = "head" }
+		local bells: { { at: CFrame, s: number } } = {}
+		for k = 0, 5 do
+			local s = 1.15 - k * 0.12
+			bells[k + 1] = { at = ring(k * 2.4, 0.4 * s, h * (0.52 + k * 0.085)) * CFrame.Angles(-0.3, 0, 0), s = s }
+		end
+		for _, b in bells do
+			add(WEDGE, Vector3.new(0.56, 0.95, 0.56) * b.s, b.at * CFrame.Angles(0, math.pi, 0), "head")
+		end
+		bloom = #pieces
+		for _, b in bells do
+			box(0.74 * b.s, 0.2 * b.s, 0.7 * b.s, b.at * CFrame.new(0, -0.42 * b.s, 0.02), "head")
+			box(0.32 * b.s, 0.24 * b.s, 0.32 * b.s, b.at * CFrame.new(0, -0.6 * b.s, 0.02), "accent")
+		end
+		blade(0.55, 0.24, CFrame.new(0, h, 0), 0.05, "leaf")
+		grass(2, 1.5, 0.85)
+	elseif id == "ember" then
+		-- A flat, chunky five point star with a smaller glowing star in the middle.
+		top *= CFrame.Angles(0.7, 0, 0)
+		head = { shape = BLOCK, far = Vector3.new(1.45, 0.3, 1.45), near = Vector3.new(0.7, 0.24, 0.7), offset = top }
+		trim = { shape = BLOCK, size = Vector3.new(0.8, 0.2, 0.8), offset = top * CFrame.new(0, 0.15, 0) * CFrame.Angles(0, math.pi / 4, 0), role = "glow" }
+		star(5, 1.2, math.rad(55), 0.3, 0, top, "head")
+		disc(0.52, 0.12, top * CFrame.new(0, 0.15, 0), "glow")
+		bloom = #pieces
+		star(5, 0.56, math.rad(55), 0.12, 0, top * CFrame.new(0, 0.14, 0), "glow")
+		grass(5, 1.2, 0.7)
+	else
+		-- Clover: a puffy faceted ball over big leaves of three pads.
+		-- Three cubes, each turned an eighth about its own axis: together an even, many-sided ball.
+		-- The whole ball is tipped so that the far head, a single cube, stands on its corner.
+		local corner = top * CFrame.Angles(0.615, 0, math.pi / 4)
+		local ball = corner * CFrame.Angles(0, -math.pi / 4, 0)
+		head = { shape = BLOCK, far = Vector3.new(0.9, 0.9, 0.9), near = Vector3.new(0.86, 0.86, 0.86), offset = corner }
+		-- Far away the trim is a leaf, so the meadow stays green between the white balls.
+		trim = { shape = ROUND, size = Vector3.new(0.12, 2.5, 2.5), offset = CFrame.new(0.5, h * 0.42, 0.4) * CFrame.Angles(0.3, 0, 0.1) * UPRIGHT, role = "leaf" }
+		box(0.86, 0.86, 0.86, ball * CFrame.Angles(math.pi / 4, 0, 0), "head")
+		box(0.86, 0.86, 0.86, ball * CFrame.Angles(0, 0, math.pi / 4), "head")
+		for t = 0, 1 do
+			local hub = ring(t * 2.8 + 0.6, 1.05, h * (0.46 - t * 0.14)) * CFrame.Angles(0.3, 0, 0)
+			for k = 0, 2 do
+				disc(1.6, 0.14, hub * CFrame.Angles(0, k * TURN / 3, 0) * CFrame.new(0, 0.03 * k, 0.82) * CFrame.Angles(-0.2, 0, 0), "leaf")
+			end
+			if t == 0 then bloom = #pieces end -- one big leaf shows from farther away too
+		end
+		local bud = shoot(2.6, h * 0.6, 0.4)
+		for k = 0, 1 do box(0.46, 0.44, 0.46, bud * CFrame.Angles(k * 0.8, 0.4, k * 0.7), "head") end
+		grass(2, 1.1, 0.5)
+	end
+	return { head = head, trim = trim, pieces = pieces, bloom = bloom, roll = roll }
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -3412,11 +5076,14 @@ local iced: { [string]: Color3 } = {}
 
 local function prepare(biome: any)
 	current = species(biome.id, biome.height)
+	detailCells = math.min(#around, FULL_RIGS + (DETAIL_PARTS - (DETAIL_LESS[biome.id] or 0) - FULL_RIGS * #current.pieces) // current.bloom)
 	table.clear(sized)
 	for c, scale in CLASSES do
 		local s: Sized = {
 			height = biome.height * scale, headFar = current.head.far * scale, headNear = current.head.near * scale,
-			headOffset = current.head.offset.Rotation + current.head.offset.Position * scale,
+			headOffset = current.head.offset.Rotation * CFrame.Angles(0, (c - 2) * current.roll, 0) + current.head.offset.Position * scale,
+			trimSize = current.trim.size * scale,
+			trimOffset = current.trim.offset.Rotation + current.trim.offset.Position * scale,
 			sizes = {}, offsets = {}, rise = {},
 		}
 		for k, piece in current.pieces do
@@ -3433,7 +5100,7 @@ local function prepare(biome: any)
 			return if shade == 1 then c:Lerp(dark, by) elseif shade == 3 then c:Lerp(white, by) else c
 		end
 		alive[shade] = {
-			stem = vary(biome.stem, 0.12), leaf = vary(biome.stem:Lerp(Color3.fromRGB(120, 176, 70), 0.22), 0.14),
+			stem = vary(biome.stem, 0.12), leaf = vary(biome.stem:Lerp(Color3.fromRGB(112, 184, 52), 0.6), 0.14),
 			head = vary(biome.head, 0.1), accent = biome.accent, glow = biome.accent, crystal = ICE,
 		}
 	end
@@ -3449,7 +5116,8 @@ end
 local function stalkSize(plant: Plant, stretch: number): Vector3
 	local h = sized[plant.class].height * stretch
 	-- Far away one leafy wedge stands in for stem and leaves; up close it is only the stem.
-	return if plant.rig then Vector3.new(0.17, h, 0.17) else Vector3.new(0.26, h, 1.1)
+	local rig = plant.rig
+	return if rig and rig.full then Vector3.new(0.2, h, 0.2) else Vector3.new(0.26, h, 1.1)
 end
 
 local function pose(plant: Plant, stretch: number, sunk: number, list: { BasePart }, cfs: { CFrame })
@@ -3459,7 +5127,7 @@ local function pose(plant: Plant, stretch: number, sunk: number, list: { BasePar
 	local n = #list
 	list[n + 1] = plant.stalk
 	-- The wedge's point is on its back edge, so shift it to end under the bloom.
-	cfs[n + 1] = root * CFrame.Angles(0, math.pi / 2, 0) * CFrame.new(0, s.height * stretch / 2, if rig then 0 else -0.5)
+	cfs[n + 1] = root * CFrame.Angles(0, math.pi / 2, 0) * CFrame.new(0, s.height * stretch / 2, if rig and rig.full then 0 else -0.5)
 	list[n + 2] = plant.head
 	local headAt = s.headOffset
 	cfs[n + 2] = root * (headAt + Vector3.new(0, headAt.Y * (stretch - 1), 0))
@@ -3476,6 +5144,9 @@ local function pose(plant: Plant, stretch: number, sunk: number, list: { BasePar
 			list[n + k] = part
 			cfs[n + k] = root * offset
 		end
+	elseif not plant.laid then
+		list[n + 3] = plant.tile
+		cfs[n + 3] = root * s.trimOffset
 	end
 end
 
@@ -3491,10 +5162,29 @@ local function paintRig(plant: Plant, rig: Rig, frozen: boolean)
 	rig.frozen, rig.shade = frozen, plant.shade
 end
 
+-- Sizes the far parts for a plant with or without a rig. The rig replaces the trim.
 local function setHeadAndStalk(plant: Plant)
 	local s = sized[plant.class]
 	plant.head.Size = if plant.rig then s.headNear else s.headFar
 	plant.stalk.Size = stalkSize(plant, 1)
+	if not plant.laid then plant.tile.Transparency = if plant.rig then 1 else 0 end
+end
+
+local function setTrim(plant: Plant)
+	local tile, trim = plant.tile, current.trim
+	plant.laid, plant.round = false, false
+	tile.Shape, tile.Size = trim.shape, sized[plant.class].trimSize
+	tile.Color = alive[plant.shade][trim.role]
+	tile.Material = if trim.role == "glow" then Enum.Material.Neon else PLAIN
+end
+
+-- Turns the trim into the plant's snow tile.
+local function layTile(plant: Plant, round: boolean)
+	local tile = plant.tile
+	plant.laid, plant.round = true, round
+	tile.Shape = if round then ROUND else BLOCK
+	tile.Color, tile.Material, tile.Transparency = SNOW, Enum.Material.Snow, 0
+	tile.CFrame = if round then plant.tileAt * UPRIGHT else plant.tileAt
 end
 
 local function setTile(plant: Plant, spread: number)
@@ -3507,8 +5197,8 @@ local function finish(plant: Plant, list: { BasePart }, cfs: { CFrame })
 	plant.stage, plant.progress = 2, 1
 	plant.stalk.Color, plant.stalk.Material = iced.stem, FROZEN
 	plant.head.Color, plant.head.Material = iced.head, FROZEN
+	if not plant.laid then layTile(plant, false) end
 	setTile(plant, 1)
-	plant.tile.Transparency = 0
 	setHeadAndStalk(plant)
 	if plant.rig then paintRig(plant, plant.rig, true) end
 	pose(plant, 1, 0, list, cfs)
@@ -3555,10 +5245,7 @@ local function animate(plant: Plant, n: number, age: number, list: { BasePart },
 
 	if before <= 0 then
 		-- Close by, the snow spreads as a round patch; far away a cheaper block does.
-		plant.round = true
-		plant.tile.Shape = ROUND
-		plant.tile.CFrame *= UPRIGHT
-		plant.tile.Transparency = 0
+		layTile(plant, true)
 	end
 	if before < 0.6 then setTile(plant, math.clamp(n / 0.6, 0.1, 1)) end
 	if before < 0.38 and n >= 0.38 then
@@ -3585,54 +5272,92 @@ local function giveRig(plant: Plant, rig: Rig, list: { BasePart }, cfs: { CFrame
 	rig.owner, plant.rig = plant, rig
 	if rig.class ~= plant.class then
 		rig.class = plant.class
-		for k, size in sized[plant.class].sizes do rig.parts[k].Size = size end
+		local sizes = sized[plant.class].sizes
+		for k, part in rig.parts do part.Size = sizes[k] end
 	end
 	paintRig(plant, rig, plant.stage == 2)
 	setHeadAndStalk(plant)
 	pose(plant, 1, 0, list, cfs)
 end
 
-local function newRig(plant: Plant): Rig
-	local rig: Rig = { parts = {}, owner = nil, class = plant.class, shade = 0, frozen = nil }
-	local s = sized[plant.class]
-	for k, piece in current.pieces do
-		rig.parts[k] = newPart(rigFolder, piece.shape, s.sizes[k], CFrame.new(plant.base), ICE, PLAIN)
+-- Takes a rig off its plant and parks it out of sight until it is needed again.
+local function dropRig(rig: Rig, list: { BasePart }, cfs: { CFrame })
+	local owner = rig.owner
+	if owner then owner.rig = nil end
+	rig.owner = nil
+	for _, part in rig.parts do
+		table.insert(list, part)
+		table.insert(cfs, PARKED)
 	end
-	table.insert(rigs, rig)
+end
+
+local function newRig(plant: Plant, full: boolean): Rig
+	local rig: Rig = { parts = {}, full = full, owner = nil, class = plant.class, shade = 0, frozen = nil }
+	local s = sized[plant.class]
+	for k = 1, if full then #current.pieces else current.bloom do
+		rig.parts[k] = newPart(rigFolder, current.pieces[k].shape, s.sizes[k], CFrame.new(plant.base), ICE, PLAIN)
+	end
+	table.insert(if full then fullRigs else bloomRigs, rig)
 	return rig
+end
+
+-- Rigs of one kind that are parked or stand outside the cells meant for that kind.
+local function spareRigs(pool: { Rig }, wanted: { [Plant]: boolean }): { Rig }
+	local found: { Rig } = {}
+	for _, rig in pool do
+		local owner = rig.owner
+		if not owner or wanted[owner] ~= rig.full then table.insert(found, rig) end
+	end
+	return found
 end
 
 local function placeRigs(cx: number, cz: number, list: { BasePart }, cfs: { CFrame })
 	if cx == lastX and cz == lastZ and settled then return end
 	lastX, lastZ, settled = cx, cz, true
-	local spare: { Rig }? = nil
+	local wanted: { [Plant]: boolean } = {} -- true: full rig, false: bloom rig
+	local order: { Plant } = {}
+	for k = 1, detailCells do
+		local x, z = cx + around[k].x, cz + around[k].z
+		if x >= 0 and z >= 0 and x < Config.GRID and z < Config.GRID then
+			local plant = plants[z * Config.GRID + x + 1]
+			wanted[plant] = k <= FULL_RIGS
+			table.insert(order, plant)
+		end
+	end
+	local spareFull: { Rig }?, spareBloom: { Rig }? = nil, nil
 	local made, moved = 0, 0
-	for _, cell in around do
-		local x, z = cx + cell.x, cz + cell.z
-		local plant = if x >= 0 and z >= 0 and x < Config.GRID and z < Config.GRID then plants[z * Config.GRID + x + 1] else nil
-		if plant and not plant.rig then
+	for _, plant in order do
+		local full = wanted[plant]
+		local old = plant.rig
+		-- A plant in the middle of freezing keeps its rig until it is done.
+		if old and old.full ~= full and plant.stage == 1 and plant.progress > 0 then
+			settled = false
+		elseif not old or old.full ~= full then
 			if made >= NEW_RIGS or moved >= MOVED_RIGS then
 				settled = false
 				return
 			end
-			if #rigs < #around then
+			local pool = if full then fullRigs else bloomRigs
+			local rig: Rig?
+			if #pool < (if full then FULL_RIGS else detailCells - FULL_RIGS) then
 				made += 1
-				giveRig(plant, newRig(plant), list, cfs)
+				rig = newRig(plant, full)
 			else
+				local spare = if full then spareFull else spareBloom
 				if not spare then
-					local found: { Rig } = {}
-					for _, rig in rigs do
-						local owner = rig.owner
-						if owner then
-							local ox, oz = Config.indexAt(owner.tile.Position)
-							if (ox - cx) ^ 2 + (oz - cz) ^ 2 > DETAIL_CELLS ^ 2 then table.insert(found, rig) end
-						end
-					end
-					spare = found
+					spare = spareRigs(pool, wanted)
+					if full then spareFull = spare else spareBloom = spare end
 				end
-				local rig = table.remove(spare :: { Rig })
-				if not rig then return end
+				rig = table.remove(spare :: { Rig })
 				moved += 1
+			end
+			if rig then
+				if old then
+					dropRig(old, list, cfs)
+					-- It may serve another plant in this same pass.
+					local spare = if old.full then spareFull else spareBloom
+					if spare and not table.find(spare, old) then table.insert(spare, old) end
+				end
 				giveRig(plant, rig, list, cfs)
 			end
 		end
@@ -3650,7 +5375,8 @@ function Plants.load(biomeIndex: number)
 	local mine = loadId
 	loaded = false
 	table.clear(active)
-	table.clear(rigs)
+	table.clear(fullRigs)
+	table.clear(bloomRigs)
 	rigFolder:ClearAllChildren()
 	for _, plant in plants do plant.rig = nil end
 	prepare(biome)
@@ -3666,8 +5392,11 @@ function Plants.load(biomeIndex: number)
 	local slice = os.clock()
 	for i = 1, Config.GRID * Config.GRID do
 		local cell = Config.cellPosition(i)
-		local base = cell + Vector3.new(rng:NextNumber(-1, 1), 0, rng:NextNumber(-1, 1))
-		local class, shade = rng:NextInteger(1, #CLASSES), rng:NextInteger(1, 3)
+		local base = cell + Vector3.new(rng:NextNumber(-1.2, 1.2), 0, rng:NextNumber(-1.2, 1.2))
+		-- Tall drifts and low clearings, and lower towards the landmark and the snow so the ground there shows.
+		local growth = 0.5 + 1.1 * math.noise(cell.X / 17 + biomeIndex * 9.3, cell.Z / 13 + 4.1) + rng:NextNumber(-0.3, 0.3)
+			- 0.45 * math.clamp(math.max((-cell.Z - 60) / 30, (cell.X - 30) / 30), 0, 1)
+		local class, shade = math.clamp(math.ceil(growth * #CLASSES), 1, #CLASSES), rng:NextInteger(1, 3)
 		local yaw = if facing then rng:NextNumber(-0.55, 0.55) else rng:NextNumber(0, TURN)
 		local lean = rng:NextNumber(-0.12, 0.12)
 		local tileSize = Config.CELL * rng:NextNumber(1.12, 1.3)
@@ -3680,27 +5409,21 @@ function Plants.load(biomeIndex: number)
 			plant.head.Shape = current.head.shape
 			plant.stalk.Color, plant.stalk.Material = stem, PLAIN
 			plant.head.Color, plant.head.Material = bloom, PLAIN
-			plant.tile.Transparency = 1
-			if plant.round then
-				plant.round = false
-				plant.tile.Shape = BLOCK
-			end
-			plant.tile.CFrame = tileAt
 			plant.base, plant.yaw, plant.lean, plant.class, plant.shade = base, yaw, lean, class, shade
-			plant.tileSize = tileSize
+			plant.tileAt, plant.tileSize = tileAt, tileSize
 		else
-			local tile = newPart(folder, BLOCK, Vector3.new(tileSize, 0.1, tileSize), tileAt, SNOW, Enum.Material.Snow)
-			tile.Transparency = 1
 			plant = {
 				base = base, yaw = yaw, lean = lean, phase = rng:NextNumber(0, 6), class = class, shade = shade,
 				tiltX = lean, tiltZ = 0, stage = 0, startAt = 0, instant = false, progress = 0,
 				stalk = newPart(folder, WEDGE, Vector3.new(0.26, s.height, 1.1), CFrame.new(base), stem, PLAIN),
 				head = newPart(folder, current.head.shape, s.headFar, CFrame.new(base), bloom, PLAIN),
-				tile = tile, tileSize = tileSize, round = false, rig = nil,
+				tile = newPart(folder, current.trim.shape, s.trimSize, CFrame.new(base), bloom, PLAIN),
+				tileAt = tileAt, tileSize = tileSize, laid = false, round = false, rig = nil,
 			} :: Plant
 			plants[i] = plant
 		end
 		plant.tiltX, plant.tiltZ, plant.stage, plant.progress = lean, 0, 0, 0
+		setTrim(plant)
 		setHeadAndStalk(plant)
 		pose(plant, 1, 0, list, cfs)
 		if os.clock() - slice > LOAD_SLICE then
@@ -3816,32 +5539,36 @@ return Plants
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="26">
+        <Item class="ModuleScript" referent="34">
           <Properties>
             <string name="Name">Scenery</string>
             <string name="Source"><![CDATA[--!strict
--- Everything around the field: rolling hills, mountains, trees and one grand landmark per meadow.
--- Frost creeps outwards over all of it as the meadow freezes. The landmark freezes last.
+-- Everything around the field: rolling hills, mountains, trees, rocks and one grand landmark per meadow.
+-- The land left of the meadow is still summer, the land right of it already lies under snow. Frost
+-- creeps outwards over the rest as the meadow freezes. The landmark freezes last.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Build = require(script.Parent.Build)
 local Sky = require(script.Parent.Sky)
+local Landmarks = script.Parent.Landmarks
 
 local Scenery = {}
+local PHONE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 local half = Config.GRID * Config.CELL / 2
 local rng = Random.new(7)
 local M = Enum.Material
 local rgb = Color3.fromRGB
 local V = Vector3.new
 
-local SNOW = rgb(228, 239, 252)
+local SNOW = rgb(232, 234, 252)
 local ICE = rgb(150, 205, 245)
 local GLOW_ICE = rgb(150, 225, 255)
 local STONE = rgb(122, 120, 128)
 local BARK = rgb(74, 52, 42)
-local SITE = V(0, 0, -(half + 72)) -- where landmarks stand
-local GRAND = 1.35 -- landmarks are drawn at a handy size, then enlarged by this
+local SITE = V(20, 0, -(half + 84)) -- the clearing where landmarks stand
+local GRAND = 1.85 -- landmarks are drawn at a handy size, then enlarged by this
 
 local folder = Instance.new("Folder")
 folder.Name = "Scenery"
@@ -3853,19 +5580,25 @@ grove.Name = "Grove"
 local landmark = Instance.new("Folder", folder)
 landmark.Name = "Landmark"
 
-type Look = { grass: Color3, rock: Color3, leaf: Color3, leaf2: Color3, bark: Color3, tree: string }
+-- at: how far right of the middle the landmark stands. trees: what grows on the summer side.
+type Look = { grass: Color3, leaf: Color3, leaf2: Color3, trees: string, at: number, build: (Vector3, any) -> () }
 local LOOKS: { Look } = {
-	{ grass = rgb(96, 142, 70), rock = rgb(112, 128, 140), leaf = rgb(92, 150, 74), leaf2 = rgb(158, 192, 96), bark = BARK, tree = "round" },
-	{ grass = rgb(120, 118, 62), rock = rgb(134, 100, 98), leaf = rgb(62, 92, 54), leaf2 = rgb(98, 112, 58), bark = rgb(84, 56, 44), tree = "tall" },
-	{ grass = rgb(176, 148, 66), rock = rgb(158, 128, 96), leaf = rgb(206, 158, 48), leaf2 = rgb(232, 196, 84), bark = rgb(222, 212, 190), tree = "flat" },
-	{ grass = rgb(116, 104, 136), rock = rgb(100, 90, 128), leaf = rgb(140, 104, 184), leaf2 = rgb(196, 156, 220), bark = rgb(70, 56, 74), tree = "round" },
-	{ grass = rgb(58, 96, 74), rock = rgb(74, 98, 98), leaf = rgb(36, 82, 66), leaf2 = rgb(58, 110, 80), bark = rgb(56, 46, 42), tree = "pine" },
-	{ grass = rgb(98, 62, 44), rock = rgb(78, 54, 56), leaf = rgb(204, 78, 32), leaf2 = rgb(240, 142, 44), bark = rgb(38, 30, 32), tree = "flat" },
+	{ grass = rgb(122, 178, 54), leaf = rgb(58, 122, 46), leaf2 = rgb(84, 146, 50), trees = "pine", at = 6, build = require(Landmarks.Tree) },
+	{ grass = rgb(146, 156, 54), leaf = rgb(38, 96, 62), leaf2 = rgb(58, 118, 66), trees = "pine", at = 40, build = require(Landmarks.Arch) },
+	{ grass = rgb(94, 162, 58), leaf = rgb(32, 112, 72), leaf2 = rgb(48, 134, 78), trees = "pine", at = 46, build = require(Landmarks.Lighthouse) },
+	{ grass = rgb(120, 168, 60), leaf = rgb(86, 136, 48), leaf2 = rgb(112, 156, 54), trees = "broad", at = 14, build = require(Landmarks.Crystal) },
+	{ grass = rgb(138, 162, 50), leaf = rgb(44, 104, 62), leaf2 = rgb(70, 130, 60), trees = "pine", at = 46, build = require(Landmarks.Mushrooms) },
+	{ grass = rgb(104, 134, 52), leaf = rgb(46, 98, 56), leaf2 = rgb(66, 118, 58), trees = "pine", at = 50, build = require(Landmarks.Bonfire) },
 }
+
+-- 0 where it is summer, 1 where winter has already come. The border wanders.
+local function winterAt(x: number, z: number): boolean
+	return x + 26 * math.noise(x / 40 + 1.7, z / 26 + 5.2) > 14
+end
 
 -- Frost ------------------------------------------------------------------------------------
 type Frosted = { part: BasePart, warm: Color3, cold: Color3, delay: number, shown: number, light: PointLight?, snowy: Enum.Material?, material: Enum.Material }
-type Ground = { item: Frosted, tone: string, shade: number }
+type Ground = { item: Frosted, home: CFrame, seaside: boolean, tone: string, shade: number, right: number } -- right: 0 far left, 1 far right
 local landItems: { Frosted } = {} -- hills and mountains, kept for the whole game
 local biomeItems: { Frosted } = {} -- trees and landmark, rebuilt per meadow
 local grounds: { Ground } = {}
@@ -3895,7 +5628,7 @@ local function frost(list: { Frosted }, part: BasePart, delay: number, cold: Col
 end
 
 -- Hills ------------------------------------------------------------------------------------
-local SPOKES = 32
+local SPOKES = 24
 local RINGS = { half + 13, half + 40, half + 86, half + 156 }
 local LIFT = { 0, 5, 17, 30 }
 
@@ -3909,16 +5642,29 @@ local function ground(ring: number, spoke: number): Vector3
 	if ring == 1 then return V(x, -0.4, z) end
 	local roll = 0.35 + 0.65 * math.clamp(math.noise(x / 70 + 3.3, z / 70 + 8.1) + 0.5, 0, 1) + 0.25 * math.sin(spoke * 2.4 + ring)
 	-- Keep a level clearing for the landmark.
-	local clear = math.clamp(((V(x, 0, z) - SITE).Magnitude - 58) / 36, 0, 1)
+	local clear = math.clamp(((V(x, 0, z) - SITE).Magnitude - 84) / 36, 0, 1)
 	return V(x, math.max(0.6, LIFT[ring] * roll) * clear - 0.4, z)
 end
 
 type Slope = { a: Vector3, b: Vector3, c: Vector3, ring: number }
 local slopes: { Slope } = {}
 
+-- Goldenreach lies by the sea: there the hills behind the landmark make way for water.
+local function onSea(at: Vector3): boolean
+	return at.Z < -half - 80
+end
 local function facet(a: Vector3, b: Vector3, c: Vector3, tone: string, shade: number, delay: number, material: Enum.Material, thick: number)
+	local x = (a.X + b.X + c.X) / 3
 	for _, p in Build.triangle(land, a, b, c, STONE, material, thick) do
-		table.insert(grounds, { item = frost(landItems, p, delay, nil, M.Snow), tone = tone, shade = shade })
+		table.insert(grounds, { item = frost(landItems, p, delay), home = p.CFrame, seaside = tone ~= "rock" and tone ~= "cap" and onSea(V(x, 0, (a.Z + b.Z + c.Z) / 3)), tone = tone, shade = shade, right = math.clamp(x / 500 + 0.5, 0, 1) })
+	end
+end
+local function soil(a: Vector3, b: Vector3, c: Vector3, shade: number, delay: number)
+	local x, z = (a.X + b.X + c.X) / 3, (a.Z + b.Z + c.Z) / 3
+	if winterAt(x, z) then
+		facet(a, b, c, "snow", shade * 0.7, 0, M.SmoothPlastic, 0.5)
+	else
+		facet(a, b, c, "grass", shade, delay, M.Grass, 0.5)
 	end
 end
 
@@ -3930,19 +5676,58 @@ for ring = 1, 3 do
 		for _, t in (if flip then { { a, b, c }, { b, d, c } } else { { a, b, d }, { a, d, c } }) :: { { Vector3 } } do
 			table.insert(slopes, { a = t[1], b = t[2], c = t[3], ring = ring })
 			if math.max(t[1].Y, t[2].Y, t[3].Y) > 0.1 then -- flat ones are covered by the lawn
-				facet(t[1], t[2], t[3], "grass", rng:NextNumber(-0.09, 0.09) - ring * 0.03, 0.05 + ring * 0.13 + rng:NextNumber(0, 0.12), M.Grass, 0.5)
+				soil(t[1], t[2], t[3], rng:NextNumber(-0.09, 0.09) - ring * 0.03, 0.05 + ring * 0.13 + rng:NextNumber(0, 0.12))
 			end
 		end
 	end
 end
 
-local lawn = Build.part(land, V(1500, 4, 1500), CFrame.new(0, -2.1, 0), STONE, M.Grass)
-lawn.CanCollide = true
-table.insert(grounds, { item = frost(landItems, lawn, 0.15, nil, M.Snow), tone = "grass", shade = 0 })
-local soil = Build.part(land, V(half * 2 + 6, 0.2, half * 2 + 6), CFrame.new(0, -0.11, 0), Config.Biomes[1].ground, M.Ground)
+-- The ground rises gently from the field to the landmark, so the clearing shows above the flowers.
+-- Landmarks with water follow this slope: see dip() in Mushrooms and Bonfire before changing it.
+local RISE = 7
+local function rise(x: number, z: number): number
+	local along = math.clamp((-z - half - 3) / 57.7, 0, 1)
+	local across = math.clamp((150 - math.abs(x - SITE.X)) / 45, 0, 1)
+	return RISE * along * across - 0.3 * (1 - along)
+end
+do
+	local xs = { -132, -96, -62, -34, -10, 12, 36, 66, 100, 136, 172 }
+	local zs = { -half - 3, -half - 31, -half - 61, -half - 132 }
+	local function corner(i: number, j: number): Vector3
+		local wobble = if j == 1 or j == #zs then 0 else math.noise(i * 3.7, j * 5.3)
+		local x, z = xs[i] + wobble * 16, zs[j] + wobble * 4
+		return V(x, rise(x, z) - math.abs(wobble) * 0.3, z)
+	end
+	for j = 1, #zs - 1 do
+		for i = 1, #xs - 1 do
+			local a, b, c, d = corner(i, j), corner(i + 1, j), corner(i, j + 1), corner(i + 1, j + 1)
+			local delay = 0.1 + j * 0.08
+			if (i + j) % 2 == 0 then
+				soil(a, b, c, rng:NextNumber(-0.05, 0.07), delay)
+				soil(b, d, c, rng:NextNumber(-0.05, 0.07), delay)
+			else
+				soil(a, b, d, rng:NextNumber(-0.05, 0.07), delay)
+				soil(a, d, c, rng:NextNumber(-0.05, 0.07), delay)
+			end
+		end
+	end
+end
+
+-- The plain below it all: green on the left, white on the right.
+for side = 0, 1 do
+	local lawn = Build.part(land, V(750, 4, 1500), CFrame.new(if side == 0 then -361 else 389, -2.1, 0), STONE, if side == 0 then M.Grass else M.SmoothPlastic)
+	lawn.CanCollide = true
+	table.insert(grounds, { item = frost(landItems, lawn, 0.15), home = lawn.CFrame, seaside = false, tone = if side == 0 then "grass" else "snow", shade = 0, right = side })
+end
+local bed = Build.part(land, V(half * 2 + 6, 0.2, half * 2 + 6), CFrame.new(0, -0.11, 0), Config.Biomes[1].ground, M.Ground)
+
+-- Snow drifts reach over the right side of the field, under the flowers.
+for _, d in { { 62, -80, 76, 40, 0.12 }, { 66, -44, 66, 44, -0.18 }, { 70, -8, 56, 42, 0.22 }, { 40, -62, 30, 20, 0.5 }, { 42, -24, 28, 16, -0.5 }, { 76, 24, 44, 34, -0.12 } } do
+	Build.part(land, V(d[3], 0.1, d[4]), CFrame.new(d[1], 0.01 + d[3] * 0.001, d[2]) * CFrame.Angles(0, d[5], 0), SNOW, M.SmoothPlastic)
+end
 
 -- Mountains --------------------------------------------------------------------------------
--- Only the side facing the meadow exists: a lit and a shaded face with a jagged snow cap.
+-- Only the side facing the meadow exists: a lit and a shaded face under a jagged cap of snow.
 local function mountain(angle: number, radius: number, width: number, height: number, far: number)
 	local out = V(math.cos(angle), 0, math.sin(angle))
 	local side = V(-out.Z, 0, out.X)
@@ -3950,27 +5735,35 @@ local function mountain(angle: number, radius: number, width: number, height: nu
 	local peak = foot + V(0, height, 0) + side * width * rng:NextNumber(-0.12, 0.12)
 	local left, right = foot - side * width * 0.5, foot + side * width * 0.5
 	local front = foot - out * width * 0.3 + side * width * rng:NextNumber(-0.14, 0.14)
-	facet(left, front, peak, "rock", 0.07 + far, 0.3 + far, M.Slate, 1)
-	facet(front, right, peak, "rock", -0.07 + far, 0.3 + far, M.Slate, 1)
+	-- Seen from the meadow, side points right. The sunset lights the left faces.
+	facet(left, front, peak, "rock", 0.1 + far, 0.3 + far, M.SmoothPlastic, 1)
+	facet(front, right, peak, "rock", -0.12 + far, 0.3 + far, M.SmoothPlastic, 1)
 	local pull = V(0, 1.5, 0) - out * 3
-	local l = peak:Lerp(left, rng:NextNumber(0.26, 0.36)) + pull
-	local f = peak:Lerp(front, rng:NextNumber(0.36, 0.5)) + pull
-	local r = peak:Lerp(right, rng:NextNumber(0.26, 0.36)) + pull
-	facet(l, f, peak + pull, "cap", 0, 0, M.Snow, 1)
-	facet(f, r, peak + pull, "cap", -0.1, 0, M.Snow, 1)
-	if far > 0 then -- a lower shoulder breaks up the outline of the great peaks
+	local function edge(base: Vector3, low: number, high: number): Vector3
+		return peak:Lerp(base, rng:NextNumber(low, high)) + pull
+	end
+	local top = peak + pull
+	local l, r = edge(left, 0.26, 0.38), edge(right, 0.26, 0.38)
+	local f = edge(front, 0.4, 0.55)
+	-- Long and short teeth.
+	local lm, rm = edge(left:Lerp(front, 0.5), 0.17, 0.24), edge(front:Lerp(right, 0.5), 0.17, 0.24)
+	facet(l, lm, top, "cap", 0, 0, M.SmoothPlastic, 1)
+	facet(lm, f, top, "cap", 0, 0, M.SmoothPlastic, 1)
+	facet(f, rm, top, "cap", -0.12, 0, M.SmoothPlastic, 1)
+	facet(rm, r, top, "cap", -0.12, 0, M.SmoothPlastic, 1)
+	if far > 0 and not PHONE then -- a lower shoulder breaks up the outline of the great peaks
 		local lean = if rng:NextNumber() < 0.5 then -1 else 1
 		local spur = foot + side * width * 0.3 * lean - out * width * 0.12 + V(0, height * rng:NextNumber(0.5, 0.64), 0)
 		local toe = foot + side * width * 0.26 * lean - out * width * 0.45
-		facet(foot + side * width * (0.3 * lean - 0.36) - out * width * 0.2, toe, spur, "rock", 0.03 + far, 0.25 + far, M.Slate, 1)
-		facet(toe, foot + side * width * (0.3 * lean + 0.36) - out * width * 0.1, spur, "rock", -0.1 + far, 0.25 + far, M.Slate, 1)
+		facet(foot + side * width * (0.3 * lean - 0.36) - out * width * 0.2, toe, spur, "rock", 0.03 + far, 0.25 + far, M.SmoothPlastic, 1)
+		facet(toe, foot + side * width * (0.3 * lean + 0.36) - out * width * 0.1, spur, "rock", -0.12 + far, 0.25 + far, M.SmoothPlastic, 1)
 	end
 end
-for i = 1, 14 do
-	mountain((i + rng:NextNumber(-0.2, 0.2)) / 14 * math.pi * 2, rng:NextNumber(540, 600), rng:NextNumber(300, 390), rng:NextNumber(190, 290), 0.12)
+for i = 1, 11 do
+	mountain((i + rng:NextNumber(-0.2, 0.2)) / 11 * math.pi * 2, rng:NextNumber(540, 600), rng:NextNumber(400, 520), rng:NextNumber(150, 225), 0.12)
 end
-for i = 1, 16 do
-	mountain((i + rng:NextNumber(-0.25, 0.25)) / 16 * math.pi * 2, rng:NextNumber(370, 420), rng:NextNumber(150, 230), rng:NextNumber(85, 150), 0)
+for i = 1, 14 do
+	mountain((i + rng:NextNumber(-0.25, 0.25)) / 14 * math.pi * 2, rng:NextNumber(390, 440), rng:NextNumber(190, 280), rng:NextNumber(62, 105), 0)
 end
 
 -- Invisible wall so players stay near the meadow.
@@ -3980,8 +5773,8 @@ for side = 0, 3 do
 	wall.Transparency, wall.CanCollide = 1, true
 end
 
--- Trees, bushes, rocks and flower drifts -----------------------------------------------------
-type Spot = { at: Vector3, normal: Vector3, scale: number, ring: number }
+-- Trees, rocks and flowers beyond the field ---------------------------------------------
+type Spot = { at: Vector3, scale: number, ring: number, winter: boolean }
 local function scatter(count: number, rings: { number }, low: number, high: number): { Spot }
 	local pool: { Slope } = {}
 	for _, s in slopes do
@@ -3994,71 +5787,118 @@ local function scatter(count: number, rings: { number }, low: number, high: numb
 		if u + v > 1 then u, v = 1 - u, 1 - v end
 		local at = s.a + (s.b - s.a) * u + (s.c - s.a) * v
 		-- Leave the landmark and the view of it open.
-		if (at - SITE).Magnitude > 74 and not (at.Z < 0 and at.Z > SITE.Z and math.abs(at.X) < 62) then
-			local n = (s.b - s.a):Cross(s.c - s.a).Unit
-			table.insert(spots, { at = at, normal = if n.Y < 0 then -n else n, scale = rng:NextNumber(low, high), ring = s.ring })
+		if not (at.Z < -half and at.Z > SITE.Z - 60 and math.abs(at.X - SITE.X) < 118) then
+			table.insert(spots, { at = V(at.X, math.max(at.Y, rise(at.X, at.Z)), at.Z), scale = rng:NextNumber(low, high), ring = s.ring, winter = winterAt(at.X, at.Z) })
 		end
 	end
 	return spots
 end
-local treeSpots = scatter(26, { 1 }, 0.8, 1.3)
-table.move(scatter(46, { 2, 3 }, 1.1, 2), 1, 46, 27, treeSpots)
-local bushSpots = scatter(22, { 1 }, 0.7, 1.4)
-local rockSpots = scatter(16, { 1, 2 }, 0.7, 1.8)
-local driftSpots = scatter(34, { 1, 2, 3 }, 0.8, 1.5)
-
-local function blob(at: Vector3, size: Vector3, color: Color3, delay: number)
-	frost(biomeItems, Build.part(grove, size, CFrame.new(at), color, M.Grass, "ball"), delay, nil, M.Snow)
+local function placed(list: { { number } }): { Spot }
+	local spots: { Spot } = {}
+	for i, p in list do
+		spots[i] = { at = V(p[1], math.max(0, rise(p[1], p[2])) - 0.3, p[2]), scale = p[3], ring = 1, winter = winterAt(p[1], p[2]) }
+	end
+	return spots
+end
+-- Big trees frame the view of the landmark, the rest is scattered over the hills.
+local bigTrees = placed({ { -112, -78, 2 }, { -122, -112, 1.7 }, { -98, -122, 1.25 }, { -84, -140, 0.95 }, { 128, -84, 2 }, { 142, -118, 1.7 }, { 156, -134, 1.3 }, { 168, -158, 1.1 } })
+table.move(scatter(if PHONE then 0 else 6, { 1 }, 0.9, 1.5), 1, 6, #bigTrees + 1, bigTrees)
+local farTrees = scatter(if PHONE then 12 else 30, { 2, 3 }, 1, 1.9)
+local rockSpots = placed({ { -100, -102, 1.5 }, { -70, -106, 1.1 }, { -44, -118, 0.8 }, { 104, -98, 1.9 }, { 84, -107, 1.2 }, { 62, -103, 0.8 }, { 106, -40, 1.6 }, { -106, -30, 1.4 } })
+table.move(scatter(if PHONE then 0 else 4, { 1, 2 }, 0.8, 1.9), 1, 4, #rockSpots + 1, rockSpots)
+local flowerSpots: { Spot } = {}
+for i = 1, if PHONE then 12 else 36 do
+	local x, z = rng:NextNumber(-125, if i % 4 == 0 then 120 else 10), rng:NextNumber(-half - 34, -half - 6)
+	flowerSpots[i] = { at = V(x, rise(x, z), z), scale = rng:NextNumber(0.8, 1.3), ring = 1, winter = winterAt(x, z) }
 end
 
-local function tree(look: Look, spot: Spot)
-	local s, at, d = spot.scale, spot.at, spot.ring * 0.13 + rng:NextNumber(0, 0.15)
-	local color = look.leaf:Lerp(look.leaf2, rng:NextNumber())
-	local dark = color:Lerp(Color3.new(0, 0, 0), 0.16)
-	local function up(x: number, y: number, z: number): Vector3
-		return at + V(x, y, z) * s
+local function piece(p: BasePart, delay: number, cold: Color3?): BasePart
+	frost(biomeItems, p, delay, cold)
+	return p
+end
+
+-- A pine of three tiers. Close ones are full pyramids, far ones flat gables turned to the meadow.
+local function pine(spot: Spot, color: Color3, near: boolean)
+	local s = spot.scale
+	local face = CFrame.lookAt(V(spot.at.X, 0, spot.at.Z), V(0, 0, -40)).Rotation + spot.at
+	local dark = color:Lerp(rgb(12, 40, 48), 0.3)
+	local d = spot.ring * 0.13 + rng:NextNumber(0, 0.15)
+	piece(Build.part(grove, V(1.9, 5, 1.9) * s, face * CFrame.new(0, 2 * s, 0), rgb(112, 62, 48), M.SmoothPlastic), d + 0.2, rgb(150, 130, 150))
+	for tier = 0, 2 do
+		local wide, tall, foot = (10.5 - tier * 2.6) * s, (6.4 - tier * 0.4) * s, (3.6 + tier * 3.8) * s
+		local at = face * CFrame.new(0, foot, 0)
+		local tint = color:Lerp(Color3.new(1, 1, 1), tier * 0.05)
+		if spot.winter then -- snow on every tier, green only below
+			if near or tier == 0 then piece(Build.part(grove, V(wide * 0.9, 1.5 * s, wide * 0.9), at * CFrame.new(0, -0.6 * s, 0), dark, M.SmoothPlastic), d) end
+			tint = SNOW
+		end
+		for k, p in if near then Build.pyramid(grove, at, wide, tall, wide, tint) else Build.gable(grove, at, wide, tall, wide * 0.6, tint) do
+			if not spot.winter then p.Color = tint:Lerp(dark, if k % 2 == 0 then 0.55 else 0) else p.Color = tint:Lerp(rgb(168, 172, 226), if k % 2 == 0 then 0.35 else 0) end
+			piece(p, d + 0.1 - tier * 0.05)
+		end
 	end
-	local trunk = if look.tree == "flat" then 11 else 7
-	frost(biomeItems, Build.limb(grove, at - V(0, 1, 0), up(0, trunk, 0), 1.5 * s, look.bark, M.Wood), d + 0.2, look.bark:Lerp(SNOW, 0.5))
-	-- The crown freezes from the top down.
-	if look.tree == "round" then
-		local w = rng:NextNumber(-1, 1)
-		blob(up(w, 13.5, 0), V(8, 7, 8) * s, color, d)
-		blob(up(-3, 9.5, w), V(9, 7, 9) * s, dark, d + 0.12)
-		blob(up(3.2, 9, -w), V(8.5, 6.5, 8.5) * s, dark, d + 0.12)
-	elseif look.tree == "tall" then
-		blob(up(0, 17, 0), V(4, 15, 4) * s, color, d)
-		blob(up(0, 10, 0), V(5.6, 14, 5.6) * s, dark, d + 0.12)
-	elseif look.tree == "flat" then
-		blob(up(0, 14, 0), V(9, 3.4, 9) * s, color, d)
-		blob(up(3.4, 11.5, 1), V(9, 3, 8) * s, dark, d + 0.12)
-		blob(up(-3.6, 10.5, -1), V(8, 2.8, 9) * s, dark, d + 0.12)
+end
+
+-- A summer tree with a square crown.
+local function broad(spot: Spot, color: Color3)
+	local s, d = spot.scale, spot.ring * 0.13 + rng:NextNumber(0, 0.15)
+	local face = CFrame.new(spot.at) * CFrame.Angles(0, rng:NextNumber(-0.5, 0.5), 0)
+	piece(Build.part(grove, V(2.4, 10, 2.4) * s, face * CFrame.new(0, 4, 0), rgb(120, 66, 50), M.SmoothPlastic), d + 0.2, rgb(150, 130, 150))
+	for k, b in { { 0, 11, 0, 11, 6, 10 }, { 1, 15, 0.5, 7, 4, 7 }, { 5, 9, 1, 6, 4.5, 6 }, { -5, 9.6, -1, 6, 4, 7 } } do
+		piece(Build.part(grove, V(b[4], b[5], b[6]) * s, face * CFrame.new(b[1] * s, b[2] * s, b[3] * s), color:Lerp(Color3.new(0, 0, 0), k % 3 * 0.07), M.SmoothPlastic), d + k * 0.02)
+	end
+end
+
+local function tree(look: Look, spot: Spot, near: boolean)
+	local color = look.leaf:Lerp(look.leaf2, rng:NextNumber())
+	if look.trees == "broad" and not spot.winter then
+		if near or spot.ring == 2 then broad(spot, color) end
 	else
-		blob(up(0, 17, 0), V(3.6, 9, 3.6) * s, color, d)
-		blob(up(0, 12, 0), V(7.4, 6, 7.4) * s, color, d + 0.06)
-		blob(up(0, 7.5, 0), V(10.5, 6, 10.5) * s, dark, d + 0.12)
+		pine(spot, color, near)
+	end
+end
+
+-- A boulder of two crossed blocks, under a slab of snow on the winter side.
+local function boulder(spot: Spot)
+	local s = spot.scale
+	local cf = CFrame.new(spot.at) * CFrame.Angles(0, rng:NextNumber(0, 6), 0)
+	local color = rgb(118, 100, 124):Lerp(rgb(98, 88, 128), rng:NextNumber())
+	piece(Build.part(grove, V(9, 5, 6) * s, cf * CFrame.new(0, 1 * s, 0) * CFrame.Angles(0.12, 0, 0.1), color, M.SmoothPlastic), 0.1)
+	piece(Build.part(grove, V(6, 5.6, 7.4) * s, cf * CFrame.new(0.6 * s, 0.9 * s, 0) * CFrame.Angles(0.1, 0.7, -0.08), color:Lerp(Color3.new(0, 0, 0), 0.14), M.SmoothPlastic), 0.1)
+	if spot.winter then
+		piece(Build.part(grove, V(8.4, 1.6, 5.8) * s, cf * CFrame.new(0, 4 * s, 0) * CFrame.Angles(0.12, 0, 0.1), SNOW, M.SmoothPlastic), 0)
+		piece(Build.part(grove, V(6.2, 1.8, 6.8) * s, cf * CFrame.new(0.6 * s, 4.1 * s, 0) * CFrame.Angles(0.1, 0.7, -0.08), SNOW:Lerp(rgb(190, 194, 238), 0.25), M.SmoothPlastic), 0)
+	end
+end
+
+-- Goldenreach looks out over the sea. It tilts up a little towards the horizon, or the bank would hide it.
+local function sea()
+	local function water(size: Vector3, cf: CFrame, color: Color3, shine: number)
+		piece(Build.part(grove, size, cf, color, M.SmoothPlastic), 0.3, ICE).Reflectance = shine
+	end
+	local cf = CFrame.new(0, 4.5, -half - 112) * CFrame.Angles(math.rad(6), 0, 0)
+	water(V(1000, 1, 410), cf * CFrame.new(0, 0, -205), rgb(58, 84, 186), 0.08)
+	water(V(420, 1, 300), cf * CFrame.new(240, 0.3, -150), rgb(34, 108, 200), 0.08)
+	for k = 0, 4 do -- the sunset on the waves
+		water(V(64 - k * 7, 1, 7), cf * CFrame.new(-98 - k * 14 + k % 2 * 8, 0.6, -60 - k * 42), rgb(255, 176, 110), 0)
 	end
 end
 
 local function plantGrove(index: number)
 	local look, biome = LOOKS[index], Config.Biomes[index]
-	for _, spot in treeSpots do tree(look, spot) end
-	for _, spot in bushSpots do
-		local s = spot.scale
-		blob(spot.at + V(0, 0.8 * s, 0), V(6, 4, 5) * s, look.leaf:Lerp(look.leaf2, rng:NextNumber()), rng:NextNumber(0, 0.15))
+	if index == 3 then sea() end
+	for _, spot in bigTrees do tree(look, spot, true) end
+	for _, spot in farTrees do
+		if index ~= 3 or not onSea(spot.at) then tree(look, spot, false) end
 	end
-	for _, spot in rockSpots do
+	for _, spot in rockSpots do boulder(spot) end
+	-- This meadow's flower keeps growing up the slope.
+	for _, spot in flowerSpots do
 		local s = spot.scale
-		frost(biomeItems, Build.part(grove, V(5, 4, 3.6) * s, CFrame.new(spot.at) * CFrame.Angles(rng:NextNumber(-0.5, 0.5), rng:NextNumber(0, 6), 0.3),
-			look.rock, M.Slate), 0.1, nil, M.Snow)
-	end
-	-- Wide drifts of this meadow's flower, seen from afar, lying flat on the slope.
-	for _, spot in driftSpots do
-		local w = 15 * spot.scale
-		local front = spot.normal:Cross(V(1, 0, 0)).Unit
-		local cf = CFrame.fromMatrix(spot.at, spot.normal:Cross(front), spot.normal, -front)
-		frost(biomeItems, Build.part(grove, V(w, 1.8, w * 0.6), cf, biome.head:Lerp(look.grass, 0.25), M.Grass, "ball"),
-			0.1 + spot.ring * 0.12, nil, M.Snow)
+		local cf = CFrame.new(spot.at + V(0, 0.9 * s, 0)) * CFrame.Angles(0.5, rng:NextNumber(0, 6), 0)
+		piece(Build.part(grove, V(2.1, 0.9, 2.1) * s, cf, biome.head, M.SmoothPlastic), 0.2)
+		piece(Build.part(grove, V(1.5, 1.2, 1.5) * s, cf * CFrame.new(0, 0.1 * s, 0) * CFrame.Angles(0, 0.8, 0),
+			if biome.id == "poppy" or biome.id == "sunflower" or biome.id == "ember" then biome.accent else biome.head:Lerp(Color3.new(0, 0, 0), 0.1), M.SmoothPlastic), 0.2)
 	end
 end
 
@@ -4115,246 +5955,27 @@ local function pool(at: Vector3, width: number, color: Color3)
 	frost(biomeItems, p, 0.35, ICE)
 end
 
--- Cloverdown: the Lantern Elder, an ancient tree on two legs you can see through, hung with lanterns.
-local function lanternElder(at: Vector3)
-	local fork = at + V(0, 27, 0)
-	local crown = at + V(3, 46, 0)
-	for _, side in { -1, 1 } do
-		pole(at + V(side * 17, -1, 2), at + V(side * 12, 13, 0), 8.5, BARK, M.Wood, 0.6)
-		pole(at + V(side * 12.6, 11, 0), fork, 9.5, BARK, M.Wood, 0.58)
-		for k = -1, 1 do -- roots
-			pole(at + V(side * 16, 4, 2), at + V(side * (27 - math.abs(k) * 4), -1, k * 13), 3.6, BARK, M.Wood, 0.62)
-		end
-	end
-	block(V(17, 15, 14), CFrame.new(fork), BARK, M.Wood, 0.55, "ball")
-	pole(fork, crown, 11, BARK, M.Wood, 0.55)
-	local lanterns = 0
-	for i = 0, 8 do
-		local a = i / 9 * math.pi * 2 + 0.3
-		local tip = crown + V(math.cos(a) * 27, 4 + (i % 3) * 7, math.sin(a) * 18)
-		pole(crown - V(0, 8, 0), tip, 3, BARK, M.Wood, 0.5)
-		for k = 1, 2 do
-			local s = rng:NextNumber(17, 23)
-			local spot = tip + V(rng:NextNumber(-6, 6), k * 5 - 5, rng:NextNumber(-6, 6))
-			block(V(s, s * 0.62, s), CFrame.new(spot), rgb(104, 164, 84):Lerp(rgb(190, 216, 120), rng:NextNumber()), M.Grass, 0.4 - k * 0.05, "ball")
-		end
-		if math.sin(a) > -0.5 then
-			lanterns += 1
-			local hang = tip - V(0, 15 + lanterns % 3 * 4, 0)
-			pole(tip, hang, 0.35, BARK, M.Wood, 0.6)
-			glow(hang, V(3.4, 4.2, 3.4), rgb(255, 206, 110), 0.65, if lanterns % 3 == 1 then 2 else nil)
-		end
-	end
-	for k = 1, 5 do
-		block(V(24, 13, 22), CFrame.new(crown + V((k - 3) * 9, 20 - math.abs(k - 3) * 3, rng:NextNumber(-4, 4))), rgb(150, 196, 104), M.Grass, 0.3, "ball")
-	end
-end
+local kit = {
+	keep = keep, block = block, pole = pole, tri = tri, glow = glow, sparks = sparks, mover = mover, pool = pool,
+	SNOW = SNOW, ICE = ICE, STONE = STONE, BARK = BARK,
+}
 
--- Redmere: the Mere Bell, a vast bronze bell in a broken arch above a red lake.
-local function mereBell(at: Vector3)
-	pool(at, 70, rgb(120, 36, 40))
-	local function stone(size: Vector3, cf: CFrame, delay: number)
-		block(size, cf * CFrame.Angles(0, rng:NextNumber(-0.09, 0.09), 0), STONE:Lerp(rgb(158, 122, 108), rng:NextNumber()), M.Slate, delay)
-	end
-	for _, side in { -1, 1 } do
-		for k = 0, 4 do
-			stone(V(11 - k * 0.4, 7.2, 11 - k * 0.4), CFrame.new(at + V(side * 25, 3 + k * 7, 0)), 0.65 - k * 0.03)
-		end
-		-- Half fallen side arches.
-		for k = 0, 2 do stone(V(7, 7, 7), CFrame.new(at + V(side * 46, 3 + k * 7, -8)), 0.6 - k * 0.03) end
-		for k = 1, if side < 0 then 3 else 2 do
-			local a = k * 0.42
-			stone(V(7, 6, 6), CFrame.new(at + V(side * (46 - 11 * (1 - math.cos(a))), 21 + 11 * math.sin(a), -8)) * CFrame.Angles(0, 0, side * a), 0.5)
-		end
-		stone(V(9, 6, 7), CFrame.new(at + V(side * 38, 1.5, 9)) * CFrame.Angles(0.3, side, 0.4), 0.6)
-	end
-	for k = 0, 12 do
-		local a = k / 12 * math.pi
-		stone(V(9, 7.4, 9), CFrame.new(at + V(math.cos(a) * 25, 37 + math.sin(a) * 25, 0)) * CFrame.Angles(0, 0, a), 0.5)
-	end
-	for k = 1, 14 do -- climbing poppies
-		local a = k / 15 * math.pi
-		block(V(5, 4, 4), CFrame.new(at + V(math.cos(a) * 28, 38 + math.sin(a) * 29, 3 + k % 3)),
-			if k % 3 == 0 then rgb(74, 108, 56) else rgb(216, 52, 46), M.Grass, 0.4, "ball")
-	end
-	local bronze = rgb(186, 128, 62)
-	local yoke = at + V(0, 58, 0)
-	local bell: { BasePart } = {}
-	local function ring(y0: number, y1: number, width: number, color: Color3)
-		table.insert(bell, pole(yoke - V(0, y0, 0), yoke - V(0, y1, 0), width, color, M.Metal, 0.7))
-	end
-	ring(0, 9, 2, STONE)
-	table.insert(bell, block(V(18, 17, 18), CFrame.new(yoke - V(0, 15, 0)), bronze, M.Metal, 0.66, "ball"))
-	ring(15, 26, 18, bronze)
-	ring(19, 20.5, 18.8, rgb(232, 180, 96))
-	ring(26, 29, 21, bronze)
-	ring(29, 31, 24, rgb(210, 150, 78))
-	table.insert(bell, glow(yoke - V(0, 33, 0), V(6, 7, 6), rgb(255, 150, 80), 0.7, 3))
-	mover(CFrame.new(yoke), bell, function(_, _, clock, t)
-		return math.sin(clock * 0.9) * 0.13 * math.clamp((0.95 - t) * 2.5, 0, 1)
-	end)
-end
-
--- Goldenreach: the Sunmill, a windmill whose sails are the petals of a giant sunflower.
-local function sunmill(at: Vector3)
-	local plaster, timber = rgb(238, 226, 200), rgb(112, 74, 46)
-	for k = 0, 5 do
-		pole(at + V(0, k * 9, 0), at + V(0, k * 9 + 9, 0), 29 - k * 2.3, plaster:Lerp(rgb(222, 200, 160), k % 2), M.Concrete, 0.6 - k * 0.03)
-		pole(at + V(0, k * 9 - 0.6, 0), at + V(0, k * 9 + 0.8, 0), 31 - k * 2.3, timber, M.Wood, 0.6 - k * 0.03)
-	end
-	block(V(23, 24, 23), CFrame.new(at + V(0, 54, 0)), rgb(170, 82, 48), M.Slate, 0.3, "ball")
-	block(V(8, 12, 3), CFrame.new(at + V(0, 6, 14.2)), timber, M.Wood, 0.6)
-	for k, x in { -6, 6, 0 } do
-		glow(at + V(x, if k == 3 then 27 else 19, if k == 3 then 11.6 else 11.4), V(3, 4.4, 2), rgb(255, 214, 120), 0.7, if k == 3 then 2 else nil)
-	end
-	for _, side in { -1, 1 } do -- hay stooks
-		for k = 0, 2 do block(V(9, 8, 9), CFrame.new(at + V(side * (26 + k * 8), 3, 8 - k * 7)), rgb(222, 180, 82), M.Grass, 0.45, "ball") end
-	end
-	local hub = CFrame.new(at + V(0, 55, 17))
-	pole(at + V(0, 55, 0), hub.Position, 4, timber, M.Wood, 0.6)
-	local sails: { BasePart } = {}
-	for i = 0, 9 do
-		local a = i / 10 * math.pi * 2
-		local dir, side = V(math.cos(a), math.sin(a), 0), V(-math.sin(a), math.cos(a), 0)
-		local z = V(0, 0, if i % 2 == 0 then 0.6 else -0.6)
-		local root, tip = hub.Position + dir * 5 + z, hub.Position + dir * 37 + z
-		local wide = hub.Position + dir * 21 + z
-		local gold = if i % 2 == 0 then rgb(255, 204, 52) else rgb(246, 172, 34)
-		for s = -1, 1, 2 do
-			table.move(tri(root, tip, wide + side * s * 7.5 + V(0, 0, 2), gold, M.Fabric, 0.62), 1, 2, #sails + 1, sails)
-		end
-		table.insert(sails, pole(hub.Position, hub.Position + dir * 34 + z - V(0, 0, 0.8), 1, timber, M.Wood, 0.62))
-	end
-	table.insert(sails, block(V(15, 15, 5), hub, rgb(96, 58, 28), M.Fabric, 0.68, "ball"))
-	table.insert(sails, block(V(8, 8, 6.4), hub, rgb(150, 98, 40), M.Fabric, 0.68, "ball"))
-	-- The mill slows with the cold and stands still once frozen.
-	mover(hub, sails, function(angle, dt, _, t)
-		return angle + dt * 0.45 * math.clamp((0.92 - t) * 1.6, 0, 1)
-	end)
-end
-
--- A four sided crystal: base corners around the foot, one leaning tip.
-local function spire(foot: Vector3, tip: Vector3, width: number, a: Color3, b: Color3, delay: number)
-	for k = 0, 3 do
-		local p, q = k * math.pi / 2 + 0.5, (k + 1) * math.pi / 2 + 0.5
-		tri(foot + V(math.cos(p) * width, 0, math.sin(p) * width), foot + V(math.cos(q) * width, 0, math.sin(q) * width), tip,
-			if k % 2 == 0 then a else b, M.SmoothPlastic, delay, if k % 2 == 0 then SNOW else ICE, 0.8)
-	end
-end
-
--- Violet Hollow: the Moon Gate, a turning ring of amethyst around a captive moon.
-local function moonGate(at: Vector3)
-	local deep, pale = rgb(112, 76, 190), rgb(182, 146, 246)
-	local hub = CFrame.new(at + V(0, 42, 0))
-	local moon = glow(hub.Position, V(24, 24, 24), rgb(236, 208, 255), 0.7, 4)
-	sparks(moon, rgb(220, 180, 255), 7, 5)
-	local ring: { BasePart } = {}
-	for i = 0, 23 do
-		local a = i / 24 * math.pi * 2
-		local cf = hub * CFrame.Angles(0, 0, a) * CFrame.new(29, 0, 0) * CFrame.Angles(0, math.pi / 4, 0)
-		local big = i % 3 == 0
-		local p = block(if big then V(7, 6.6, 7) else V(4, 6.6, 4), cf, if big then pale else deep, M.SmoothPlastic, 0.45 + i % 4 * 0.05)
-		p.Reflectance = 0.12
-		table.insert(ring, p)
-		if big then table.insert(ring, glow((cf * CFrame.new(3, 0, 3)).Position, V(2.2, 2.2, 2.2), rgb(224, 186, 255), 0.6)) end
-	end
-	mover(hub, ring, function(angle, dt, _, t) return angle + dt * 0.12 * math.clamp((1 - t) * 1.5, 0.08, 1) end)
-	for i = -4, 4 do
-		if i ~= 0 then
-			local n = math.abs(i)
-			local foot = at + V(i * 9 + (if i > 0 then 3 else -3), -1, 4 - n * 2)
-			spire(foot, foot + V(i * 3.4, ({ 17, 30, 46, 26 })[n], rng:NextNumber(-3, 3)), 5 + n % 3, deep, pale, 0.4 + n * 0.05)
-		end
-	end
-	pool(at, 40, rgb(84, 62, 130))
-end
-
--- Foxglove Fen: the Great Foxglove, a bending stem taller than towers with lamplit bells.
-local function greatFoxglove(at: Vector3)
-	pool(at, 66, rgb(24, 58, 56))
-	local green = rgb(64, 124, 84)
-	local function stem(foot: Vector3, tall: number, bend: number, bells: number, s: number, lit: boolean)
-		local function along(u: number): Vector3
-			return foot + V(bend * u * u * u, tall * u - math.abs(bend) * 0.25 * u ^ 6, 0)
-		end
-		for k = 0, 8 do
-			pole(along(k / 9), along((k + 1) / 9), (6 - k * 0.52) * s, green, M.Grass, 0.62 - k * 0.03)
-		end
-		for k = 1, bells do
-			local u = 0.24 + 0.68 * (k - 1) / (bells - 1)
-			local size = (1.25 - u * 0.75) * s
-			local a = (k % 3 - 1) * 1.05 + math.pi / 2 -- facing the meadow: left, middle, right
-			local out = V(math.cos(a), 0, math.sin(a))
-			local top = along(u) + out * 2 * s
-			local dir = (out * 0.75 - V(0, 1, 0)).Unit
-			local pink = rgb(232, 98, 168):Lerp(rgb(255, 176, 214), u)
-			local delay = 0.6 - u * 0.25
-			block(V(8, 8, 8) * size, CFrame.new(top + dir * 3 * size), pink, M.SmoothPlastic, delay, "ball")
-			pole(top + dir * 3 * size, top + dir * 11 * size, 8 * size, pink, M.SmoothPlastic, delay)
-			pole(top + dir * 11 * size, top + dir * 12.6 * size, 11 * size, rgb(255, 206, 230), M.SmoothPlastic, delay)
-			glow(top + dir * 12.6 * size, V(7, 7, 7) * size, rgb(255, 226, 150), delay + 0.1, if lit and k % 5 == 2 then 2 else nil)
-		end
-		for k = 0, 2 do
-			block(V(3, 4, 3) * s * (1 - k * 0.2), CFrame.new(along(0.95 + k * 0.03)), rgb(170, 200, 130), M.SmoothPlastic, 0.3, "ball")
-		end
-	end
-	stem(at + V(-4, 0, 0), 92, 20, 15, 1.15, true)
-	stem(at + V(-27, 0, -6), 54, -13, 7, 0.7, false)
-	stem(at + V(26, 0, -4), 44, 11, 6, 0.62, false)
-	for k = 0, 6 do -- broad leaves around the foot
-		local a = k / 7 * math.pi * 2 + 0.4
-		local out, side = V(math.cos(a), 0, math.sin(a)), V(-math.sin(a), 0, math.cos(a))
-		local foot, tip = at + V(-4, 1, 0), at + V(-4, 7 + k % 2 * 6, 0) + out * 25
-		tri(foot, tip, foot + out * 12 + side * 7 + V(0, 9, 0), green, M.Grass, 0.55)
-		tri(foot, tip, foot + out * 12 - side * 7 + V(0, 9, 0), rgb(48, 100, 70), M.Grass, 0.55)
-	end
-	local haze = Build.part(landmark, V(50, 2, 40), CFrame.new(at + V(0, 3, 0)), green)
-	haze.Transparency = 1
-	sparks(haze, rgb(170, 255, 210), 12, 6)
-end
-
--- Emberbloom: the Last Ember, a colossal fire lily among black basalt. Its heart turns to ice.
-local function lastEmber(at: Vector3)
-	local heart = glow(at + V(0, 27, 0), V(21, 28, 21), rgb(255, 150, 44), 0.7, 5)
-	sparks(heart, rgb(255, 160, 60), 26, 17)
-	glow(at + V(0, 44, 0), V(9, 20, 9), rgb(255, 214, 110), 0.7)
-	pole(at, at + V(0, 15, 0), 12, rgb(50, 34, 34), M.Slate, 0.6)
-	local function petal(a: number, reach: number, tall: number, wide: number, one: Color3, two: Color3, delay: number)
-		local out, side = V(math.cos(a), 0, math.sin(a)), V(-math.sin(a), 0, math.cos(a))
-		local root = at + V(0, 11, 0) + out * 5
-		local tip = at + V(0, tall, 0) + out * reach
-		local belly = at + V(0, 11 + (tall - 11) * 0.4, 0) + out * (reach * 0.72)
-		tri(root, belly + side * wide, tip, one, M.SmoothPlastic, delay, SNOW, 0.9)
-		tri(root, belly - side * wide, tip, two, M.SmoothPlastic, delay, ICE, 0.9)
-	end
-	for k = 0, 8 do petal(k / 9 * math.pi * 2 + 0.17, 43, 34, 13, rgb(214, 62, 26), rgb(168, 38, 24), 0.42) end
-	for k = 0, 6 do petal(k / 7 * math.pi * 2 + 0.45, 25, 60, 9.5, rgb(255, 136, 36), rgb(236, 96, 26), 0.55) end
-	for k = 0, 19 do -- basalt columns, higher towards the back
-		local a = k / 20 * math.pi * 2
-		local tall = 8 + 13 * (1 - math.sin(a)) + rng:NextNumber(-3, 5)
-		local foot = at + V(math.cos(a) * 46, 0, math.sin(a) * 33)
-		pole(foot - V(0, 1, 0), foot + V(0, tall, 0), rng:NextNumber(7, 10), rgb(56, 44, 48):Lerp(rgb(78, 60, 62), rng:NextNumber()), M.Basalt, 0.4)
-		if k % 4 == 1 then glow(foot + V(0, 1, 5), V(6, 1.6, 3), rgb(255, 96, 30), 0.6) end
-	end
-end
-
-local function enlarge()
+-- Enlarges the finished landmark around the spot it stands on.
+local function enlarge(at: Vector3)
 	for _, child in landmark:GetChildren() do
 		local p = child :: BasePart
 		p.Size *= GRAND
-		p.CFrame = p.CFrame.Rotation + SITE + (p.Position - SITE) * GRAND
+		p.CFrame = p.CFrame.Rotation + at + (p.Position - at) * GRAND
 	end
 	for _, m in movers do
-		m.hub = m.hub.Rotation + SITE + (m.hub.Position - SITE) * GRAND
+		m.hub = m.hub.Rotation + at + (m.hub.Position - at) * GRAND
 		for i, p in m.parts do m.offsets[i] = m.hub:ToObjectSpace(p.CFrame) end
 	end
 end
 
-local builders: { (Vector3) -> () } = { lanternElder, mereBell, sunmill, moonGate, greatFoxglove, lastEmber }
-
 -- Public -----------------------------------------------------------------------------------
 function Scenery.load(biomeIndex: number)
-	local index = if builders[biomeIndex] then biomeIndex else 1
+	local index = if LOOKS[biomeIndex] then biomeIndex else 1
 	landmark:ClearAllChildren()
 	grove:ClearAllChildren()
 	table.clear(biomeItems)
@@ -4362,16 +5983,22 @@ function Scenery.load(biomeIndex: number)
 	table.clear(emitters)
 	Sky.setBiome(index)
 	rng = Random.new(100 + index)
-	soil.Color = Config.Biomes[index].ground
+	bed.Color = Config.Biomes[index].ground
 	local look = LOOKS[index]
 	for _, g in grounds do
-		local base = if g.tone == "grass" then look.grass elseif g.tone == "rock" then look.rock else rgb(236, 240, 246):Lerp(look.rock, 0.1)
+		g.item.part.CFrame = if index == 3 and g.seaside then g.home - V(0, 80, 0) else g.home
+		-- Mountains are warm purple towards the sunset and deep blue towards the night.
+		local base = if g.tone == "grass" then look.grass
+			elseif g.tone == "rock" then rgb(136, 92, 172):Lerp(rgb(66, 56, 154), g.right)
+			elseif g.tone == "cap" then rgb(255, 236, 240):Lerp(rgb(214, 218, 252), g.right)
+			else SNOW
 		g.item.warm = base:Lerp(if g.shade > 0 then Color3.new(1, 1, 1) else Color3.new(0, 0, 0), math.abs(g.shade))
-		g.item.cold = g.item.warm:Lerp(SNOW, if g.tone == "rock" then 0.62 else 0.84)
+		g.item.cold = g.item.warm:Lerp(SNOW, if g.tone == "rock" then 0.5 else 0.84)
 	end
 	plantGrove(index)
-	builders[index](SITE)
-	enlarge()
+	local at = V(look.at, RISE - 0.37 * GRAND, SITE.Z)
+	look.build(at, kit)
+	enlarge(at)
 	for _, item in landItems do paint(item, true) end
 	for _, item in biomeItems do paint(item, true) end
 end
@@ -4410,11 +6037,13 @@ return Scenery
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="27">
+        <Item class="ModuleScript" referent="35">
           <Properties>
             <string name="Name">Sky</string>
             <string name="Source"><![CDATA[--!strict
--- Mood. Every meadow has its own warm sky; frost turns it into that meadow's own aurora night.
+-- Mood. The sun sets on the left of every meadow while night and its aurora wait on the right.
+-- As the meadow freezes the night spreads over the whole sky.
+-- The sky is painted with wide unlit beams (no parts, no images); clouds, sun and stars are parts.
 -- Also owns what drifts through the air: petals, fireflies and snow.
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
@@ -4424,6 +6053,8 @@ local Build = require(script.Parent.Build)
 
 local Sky = {}
 
+local UserInputService = game:GetService("UserInputService")
+local PHONE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 local rgb = Color3.fromRGB
 local function new(class: string, parent: Instance, props: { [string]: any }): any
 	local o = Instance.new(class)
@@ -4432,78 +6063,178 @@ local function new(class: string, parent: Instance, props: { [string]: any }): a
 	return o
 end
 
--- Number and colour pairs are { warm, frozen }.
-type Mood = {
-	clock: { number }, bright: { number }, density: { number }, haze: { number }, cover: { number }, saturation: { number },
-	air: { Color3 }, decay: { Color3 }, ambient: { Color3 }, tint: { Color3 },
-	aurora: { Color3 }, firefly: Color3,
-}
+-- Each meadow shifts the sunset a little. low, mid, high: horizon, middle and top of the warm sky.
+type Mood = { low: Color3, mid: Color3, high: Color3, firefly: Color3, sun: Vector3? }
 local MOODS: { Mood } = {
-	{ -- Cloverdown: fresh spring afternoon, green aurora
-		clock = { 13.6, 22.6 }, bright = { 2.7, 1.7 }, density = { 0.24, 0.3 }, haze = { 0.8, 1.1 }, cover = { 0.55, 0.25 }, saturation = { 0.16, 0.04 },
-		air = { rgb(206, 228, 240), rgb(120, 175, 205) }, decay = { rgb(150, 190, 205), rgb(26, 52, 86) },
-		ambient = { rgb(134, 136, 122), rgb(84, 118, 160) }, tint = { rgb(255, 250, 236), rgb(214, 236, 252) },
-		aurora = { rgb(70, 255, 170), rgb(70, 160, 255) }, firefly = rgb(255, 236, 140) },
-	{ -- Redmere: heavy red sunset, rose aurora
-		clock = { 17.1, 23.2 }, bright = { 2.5, 1.6 }, density = { 0.32, 0.32 }, haze = { 2.0, 1.3 }, cover = { 0.66, 0.3 }, saturation = { 0.2, 0.05 },
-		air = { rgb(255, 188, 156), rgb(150, 150, 205) }, decay = { rgb(226, 92, 74), rgb(52, 34, 88) },
-		ambient = { rgb(146, 118, 112), rgb(98, 104, 160) }, tint = { rgb(255, 236, 224), rgb(230, 230, 255) },
-		aurora = { rgb(255, 90, 150), rgb(130, 100, 255) }, firefly = rgb(255, 170, 110) },
-	{ -- Goldenreach: honey light, clear gold and green aurora
-		clock = { 15.8, 22.9 }, bright = { 3.0, 1.8 }, density = { 0.26, 0.27 }, haze = { 1.6, 0.9 }, cover = { 0.4, 0.18 }, saturation = { 0.18, 0.05 },
-		air = { rgb(255, 222, 160), rgb(130, 170, 215) }, decay = { rgb(240, 160, 80), rgb(28, 48, 96) },
-		ambient = { rgb(150, 132, 100), rgb(88, 114, 164) }, tint = { rgb(255, 245, 220), rgb(218, 234, 255) },
-		aurora = { rgb(200, 255, 110), rgb(50, 220, 200) }, firefly = rgb(255, 214, 90) },
-	{ -- Violet Hollow: lilac dusk, violet aurora
-		clock = { 17.6, 23.6 }, bright = { 2.3, 1.6 }, density = { 0.35, 0.33 }, haze = { 1.8, 1.4 }, cover = { 0.5, 0.2 }, saturation = { 0.14, 0.08 },
-		air = { rgb(226, 196, 240), rgb(140, 140, 220) }, decay = { rgb(178, 120, 200), rgb(40, 30, 100) },
-		ambient = { rgb(134, 118, 150), rgb(98, 100, 172) }, tint = { rgb(252, 238, 255), rgb(226, 226, 255) },
-		aurora = { rgb(170, 100, 255), rgb(90, 220, 255) }, firefly = rgb(220, 180, 255) },
-	{ -- Foxglove Fen: green mist, teal aurora
-		clock = { 16.6, 22.4 }, bright = { 2.1, 1.6 }, density = { 0.42, 0.36 }, haze = { 2.6, 1.8 }, cover = { 0.75, 0.32 }, saturation = { 0.1, 0.04 },
-		air = { rgb(196, 226, 204), rgb(110, 175, 195) }, decay = { rgb(110, 160, 140), rgb(16, 56, 78) },
-		ambient = { rgb(112, 132, 120), rgb(80, 124, 152) }, tint = { rgb(240, 255, 244), rgb(212, 242, 250) },
-		aurora = { rgb(40, 255, 220), rgb(255, 120, 210) }, firefly = rgb(170, 255, 200) },
-	{ -- Emberbloom: burning evening, ember red turning to ice blue
-		clock = { 17.7, 24 }, bright = { 2.6, 1.7 }, density = { 0.38, 0.3 }, haze = { 2.4, 1.2 }, cover = { 0.7, 0.15 }, saturation = { 0.22, 0.06 },
-		air = { rgb(255, 164, 110), rgb(126, 162, 226) }, decay = { rgb(206, 62, 36), rgb(20, 34, 92) },
-		ambient = { rgb(150, 108, 92), rgb(88, 108, 176) }, tint = { rgb(255, 232, 212), rgb(216, 230, 255) },
-		aurora = { rgb(255, 120, 70), rgb(80, 190, 255) }, firefly = rgb(255, 140, 50) },
+	{ low = rgb(255, 200, 112), mid = rgb(255, 128, 104), high = rgb(206, 78, 164), firefly = rgb(255, 236, 140) },
+	{ low = rgb(255, 190, 84), mid = rgb(255, 118, 92), high = rgb(212, 76, 156), firefly = rgb(255, 170, 110) },
+	{ low = rgb(255, 178, 84), mid = rgb(255, 116, 108), high = rgb(222, 82, 166), firefly = rgb(255, 214, 90), sun = Vector3.new(-22, 16.5, 66) },
+	{ low = rgb(255, 184, 96), mid = rgb(255, 120, 128), high = rgb(222, 88, 178), firefly = rgb(220, 180, 255), sun = Vector3.new(-21, 17, 66) },
+	{ low = rgb(255, 208, 116), mid = rgb(250, 132, 110), high = rgb(208, 84, 158), firefly = rgb(170, 255, 200) },
+	{ low = rgb(255, 172, 62), mid = rgb(255, 104, 86), high = rgb(212, 66, 140), firefly = rgb(255, 140, 50), sun = Vector3.new(-22, 16, 72) },
 }
+-- The night side, horizon to top, and the full night once everything is frozen.
+local NIGHT = { rgb(128, 88, 196), rgb(84, 66, 182), rgb(50, 46, 148), rgb(36, 32, 116) }
+local FROZEN = { rgb(92, 122, 196), rgb(56, 80, 168), rgb(32, 46, 128), rgb(18, 24, 88) }
+local PURPLE = rgb(124, 58, 168) -- the warm sky far above
+local ZENITH = rgb(48, 34, 120)
+local MINT, TEAL = rgb(70, 255, 170), rgb(40, 200, 190)
 
 Lighting:ClearAllChildren()
-local atmosphere = new("Atmosphere", Lighting, { Density = 0.28, Haze = 1.4, Glare = 0.2 })
+Lighting.GlobalShadows = false
+-- Pairs are { warm, frozen }.
+local LIGHT = {
+	clock = { 15.7, 15.2 }, bright = { 2.5, 1.7 }, density = { 0.03, 0.1 }, saturation = { 0.12, 0.05 },
+	air = { rgb(196, 160, 214), rgb(120, 150, 215) }, decay = { rgb(150, 110, 190), rgb(40, 50, 120) },
+	ambient = { rgb(158, 146, 172), rgb(118, 136, 190) }, tint = { rgb(255, 250, 246), rgb(222, 236, 255) },
+}
+local atmosphere = new("Atmosphere", Lighting, { Density = 0.03, Haze = 0, Glare = 0 })
 local grade = new("ColorCorrectionEffect", Lighting, {})
-new("BloomEffect", Lighting, { Intensity = 0.5, Size = 28, Threshold = 1.3 })
-new("SunRaysEffect", Lighting, { Intensity = 0.06, Spread = 0.7 })
-new("Sky", Lighting, { StarCount = 5000 })
-local terrain = Workspace:WaitForChild("Terrain")
-local clouds = terrain:FindFirstChildOfClass("Clouds") or new("Clouds", terrain, {})
-clouds.Density = 0.5
+new("BloomEffect", Lighting, { Intensity = 0.4, Size = 24, Threshold = 1.4 })
+new("Sky", Lighting, { StarCount = 5000, CelestialBodiesShown = false })
+local clouds = Workspace:WaitForChild("Terrain"):FindFirstChildOfClass("Clouds")
+if clouds then clouds:Destroy() end
 
 local folder = new("Folder", Workspace, { Name = "SkyFx" })
 local rng = Random.new(21)
 
--- Aurora: two winding curtains of tall soft light rays (beams, so no parts and no hard edges).
-type Ray = { beam: Beam, low: Attachment, high: Attachment, at: Vector3, tall: number, phase: number, blend: number }
-local rays: { Ray } = {}
-local auroraRoot = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, 0, 0), Color3.new(1, 1, 1))
-auroraRoot.Transparency = 1
-for band = 0, 1 do
-	for i = 0, 17 do
-		local a = math.rad(-100 + i * 11.5 + band * 14)
-		local r = 470 + band * 90 + math.sin(i * 0.9 + band * 2) * 45
-		local at = Vector3.new(math.sin(a) * r, 165 + band * 70 + math.sin(i * 0.6 + band) * 24, -math.cos(a) * r)
-		local low = new("Attachment", auroraRoot, { Position = at })
-		local high = new("Attachment", auroraRoot, { Position = at + Vector3.new(0, 150, 0) })
-		local beam = new("Beam", auroraRoot, {
-			Attachment0 = low, Attachment1 = high, Width0 = 120, Width1 = 150, FaceCamera = true, Segments = 8,
-			LightEmission = 1, LightInfluence = 0, Enabled = false,
-		})
-		table.insert(rays, { beam = beam, low = low, high = high, at = at, tall = rng:NextNumber(120, 210), phase = i * 0.55 + band * 2, blend = i / 17 })
+-- A direction on the sky: degrees right of straight ahead (-Z), degrees above the horizon.
+local function toward(azimuth: number, up: number, distance: number): Vector3
+	local a, e = math.rad(azimuth), math.rad(up)
+	return Vector3.new(math.sin(a) * math.cos(e), math.sin(e), -math.cos(a) * math.cos(e)) * distance
+end
+-- 0 on the sunset side, 1 on the night side.
+local function nightAt(azimuth: number): number
+	local n = math.clamp((math.sin(math.rad(azimuth)) + 0.46) / 0.96, 0, 1)
+	return n * n * (3 - 2 * n)
+end
+
+-- Dome -------------------------------------------------------------------------------------
+local root = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, 0, 0), Color3.new(1, 1, 1))
+root.Transparency = 1
+local FAR, FLOOR, WAIST = 950, -40, 520
+type Column = { lower: Beam, upper: Beam, night: number }
+local dome: { Column } = {}
+do
+	local top = new("Attachment", root, { Position = Vector3.new(0, 1000, 0) })
+	local azimuth = 0
+	while azimuth < 359.9 do
+		-- Narrow columns where day turns into night, so no stripes show there.
+		local bend = math.abs((azimuth + 90) % 180 - 90)
+		local step = if bend < 33 then 1.5 else 9
+		local middle = azimuth + step / 2
+		local width = 2 * FAR * math.tan(math.rad(step / 2)) * 1.15 + 3
+		local foot = toward(middle, 0, FAR)
+		local low = new("Attachment", root, { Position = foot + Vector3.new(0, FLOOR, 0) })
+		local waist = new("Attachment", root, { Position = foot + Vector3.new(0, WAIST, 0) })
+		local lap = new("Attachment", root, { Position = foot + Vector3.new(0, WAIST + 8, 0) }) -- no gap at the seam
+		local function beam(from: Attachment, to: Attachment, endWidth: number): Beam
+			return new("Beam", root, {
+				Attachment0 = from, Attachment1 = to, Width0 = width, Width1 = endWidth, FaceCamera = true, Segments = 10,
+				LightEmission = 0, LightInfluence = 0, Transparency = NumberSequence.new(0), ZOffset = -20,
+			})
+		end
+		table.insert(dome, { lower = beam(low, lap, width), upper = beam(waist, top, 1), night = nightAt(middle) })
+		azimuth += step
 	end
 end
 
+-- Aurora: soft curtains that wind over the sky and fold back on themselves.
+-- A beam can only fade along its length, so every curtain is woven from many faint upright rays.
+-- Each ray is about RAY degrees and an exact number of steps wide: where one ends another begins, so no stripes show, and
+-- the light builds up by itself where the curtain folds.
+type Ray = { beam: Beam, low: Attachment, high: Attachment, azimuth: number, up: number, tall: number, glow: number, phase: number }
+type Ribbon = { rays: { Ray }, early: boolean, shown: number, phase: number }
+local ribbons: { Ribbon } = {}
+-- Travels with the camera: the rays only join up neatly when seen from their centre.
+local auroraRoot = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, 0, 0), Color3.new(1, 1, 1))
+auroraRoot.Transparency = 1
+local AURORA_FAR, RAY = 820, 11
+local AURORA = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, rgb(120, 255, 190)), ColorSequenceKeypoint.new(0.25, MINT),
+	ColorSequenceKeypoint.new(0.6, TEAL), ColorSequenceKeypoint.new(1, rgb(60, 110, 220)),
+})
+-- path: turning points { degrees right, degrees up } of the lower edge; early ones hang on the
+-- night side from the start, the others arrive with the frost.
+local function ribbon(path: { { number } }, step: number, tall: number, glow: number, phase: number, early: boolean)
+	if PHONE then step *= 2.2 end
+	local weave = math.max(4, math.round(RAY / step)) -- rays on top of each other; together they give the full glow
+	glow /= weave
+	local length = 0
+	for k = 2, #path do length += math.abs(path[k][1] - path[k - 1][1]) end
+	local list: { Ray } = {}
+	local walked = 0
+	for k = 2, #path do
+		local from, to = path[k - 1], path[k]
+		local span = math.abs(to[1] - from[1])
+		local count = math.round(span / step)
+		for i = 0, count - 1 do
+			local v = i / count
+			-- Steeper towards the turning points, which rounds the folds.
+			local ease = 0.5 * v + 0.5 * (0.5 + math.asin(2 * v - 1) / math.pi)
+			local azimuth, up = from[1] + (to[1] - from[1]) * v, from[2] + (to[2] - from[2]) * ease
+			local u = (walked + span * v) / length
+			local ends = math.sin(math.pi * u) -- nothing at both ends
+			local fold = math.min(1, (math.min(i, count - i) + 0.6) / weave * 1.3) -- soft where it turns around
+			local width = 2 * AURORA_FAR * math.cos(math.rad(up)) * math.tan(math.rad(span / count * weave / 2))
+			local low, high = new("Attachment", auroraRoot, { Position = Vector3.zero }), new("Attachment", auroraRoot, { Position = Vector3.zero })
+			table.insert(list, {
+				beam = new("Beam", auroraRoot, {
+					Attachment0 = low, Attachment1 = high, Width0 = width, Width1 = width, FaceCamera = true, Segments = 16,
+					LightEmission = 1, LightInfluence = 0, Enabled = false, Color = AURORA,
+				}),
+				low = low, high = high, azimuth = azimuth, up = up,
+				tall = tall * (0.55 + 0.45 * ends) * (1 + 0.22 * math.sin(u * 19 + phase)),
+				glow = glow * ends * fold * (0.8 + 0.2 * math.sin(u * 27 + phase * 2)), phase = u * 9 + phase,
+			})
+		end
+		walked += span
+	end
+	table.insert(ribbons, { rays = list, early = early, shown = -1, phase = phase })
+end
+ribbon({ { 8, 13 }, { 42, 18 }, { 23, 26 }, { 80, 38 } }, 0.7, 200, 1.45, 0.4, true)
+ribbon({ { -2, 27 }, { 22, 31 }, { 6, 38 }, { 50, 50 } }, 0.7, 220, 1.05, 2.7, true)
+ribbon({ { 34, 9 }, { 100, 20 } }, 1.4, 180, 0.35, 4.1, true)
+ribbon({ { -82, 18 }, { -38, 25 }, { -56, 32 }, { 6, 40 } }, 1.2, 220, 1.2, 1.2, false)
+ribbon({ { 105, 19 }, { 170, 26 }, { 150, 33 }, { 255, 23 } }, 2.4, 230, 0.9, 3.3, false)
+
+-- Flat clouds, sun and stars -------------------------------------------------------------------
+type Painted = { part: BasePart, warm: number, night: number, home: CFrame? }
+local cloudParts: { Painted } = {}
+local function cloud(azimuth: number, up: number, width: number, seed: number)
+	local at = toward(azimuth, up, 890)
+	local cf = CFrame.lookAt(at, Vector3.new(0, at.Y, 0)) -- its right is our left
+	local function tri(x1: number, y1: number, x2: number, y2: number, x3: number, y3: number, z: number, tone: number)
+		local function p(x: number, y: number): Vector3 return cf * Vector3.new(-x * width, y * width, -z) end
+		for _, part in Build.triangle(folder, p(x1, y1), p(x2, y2), p(x3, y3), Color3.new(1, 1, 1), Enum.Material.Neon, 1) do
+			table.insert(cloudParts, { part = part, warm = tone, night = nightAt(azimuth) })
+		end
+	end
+	local a, b = (seed % 3) * 0.05, (seed % 4) * 0.03
+	tri(-0.5, 0, 0.16, 0, -0.2 + a, 0.15 + b, 0, 0.75)
+	tri(-0.26, 0, 0.5, 0, 0.1 + a, 0.12 + b * 0.6, 3, 1)
+	tri(-0.44, 0.012, 0.36, 0.012, 0.02 + a, -0.05, 6, 0.35)
+end
+for i, c in {
+	{ -46, 27, 330 }, { -27, 32, 210 }, { -36, 17, 300 }, { -17, 21, 170 }, { -52, 13, 190 }, { -30, 9, 210 }, { -8, 15, 130 }, { 36, 10, 170 }, { 50, 16, 150 },
+	{ -95, 20, 320 }, { 165, 18, 260 },
+} do
+	cloud(c[1], c[2], c[3], i)
+end
+
+local sunParts: { BasePart } = {}
+local sunHomes: { CFrame } = {}
+for i = 1, 4 do -- four turned squares make a faceted disc
+	sunParts[i] = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, -400, 0), rgb(255, 238, 150), Enum.Material.Neon)
+	sunHomes[i] = CFrame.new(0, -400, 0)
+end
+for _ = 1, 10 do
+	local at = toward(rng:NextNumber(2, 80), rng:NextNumber(20, 44), 930)
+	local size = rng:NextNumber(2, 4)
+	Build.part(folder, Vector3.new(size, size, 1), CFrame.lookAt(at, Vector3.zero), rgb(236, 240, 255), Enum.Material.Neon)
+end
+
+-- In the air ---------------------------------------------------------------------------------
 local snowAnchor = Build.part(folder, Vector3.new(90, 1, 90), CFrame.new(0, 30, 0), Color3.new(1, 1, 1))
 snowAnchor.Transparency = 1
 local snow = new("ParticleEmitter", snowAnchor, {
@@ -4525,12 +6256,12 @@ local fireflies = new("ParticleEmitter", flyAnchor, {
 })
 
 -- Petals are a few real parts that wrap around the camera while they fall.
-local PETALS, REACH, DROP = 26, 34, 20
+local PETALS, REACH, DROP = 14, 34, 20
 local petals: { BasePart } = {}
 local petalSeeds: { Vector3 } = {}
 local petalFrames: { CFrame } = {}
 for i = 1, PETALS do
-	petals[i] = Build.part(folder, Vector3.new(0.42, 0.06, 0.28), CFrame.new(0, -60, 0), Color3.new(1, 1, 1), nil, "ball")
+	petals[i] = Build.part(folder, Vector3.new(0.3, 0.05, 0.22), CFrame.new(0, -60, 0), Color3.new(1, 1, 1))
 	petalSeeds[i] = Vector3.new(rng:NextNumber(0, REACH * 2), rng:NextNumber(0, DROP), rng:NextNumber(0, REACH * 2))
 	petalFrames[i] = CFrame.new(0, -60, 0)
 end
@@ -4566,19 +6297,64 @@ function Sky.listen(callback: (number, number, number) -> ())
 	table.insert(listeners, callback)
 end
 
--- Values glide towards the current mood, so changing meadow never snaps.
-local now: { [string]: any } = {}
-local function glide(key: string, pair: { any }, t: number, k: number): any
-	local goal: any = if type(pair[1]) == "number" then pair[1] + (pair[2] - pair[1]) * t else pair[1]:Lerp(pair[2], t)
-	local old = now[key]
-	if old == nil then
-		now[key] = goal
-	elseif type(goal) == "number" then
-		now[key] = old + (goal - old) * k
-	else
-		now[key] = old:Lerp(goal, k)
+-- Painting ------------------------------------------------------------------------------------
+local function key(at: number, color: Color3): ColorSequenceKeypoint
+	return ColorSequenceKeypoint.new(at, color)
+end
+
+local paintedAt = -1
+local function paintSky(t: number)
+	if math.abs(t - paintedAt) < 0.015 and not (t ~= paintedAt and (t == 0 or t > 0.998)) then return end
+	paintedAt = t
+	-- Night first takes the right, then rolls over to the left.
+	local function mix(warm: Color3, level: number, night: number): Color3
+		return warm:Lerp(NIGHT[level], night):Lerp(FROZEN[level], math.clamp(t * 1.8 - (1 - night) * 0.8, 0, 1))
 	end
-	return now[key]
+	for _, c in dome do
+		local n = c.night
+		local waist = mix(PURPLE:Lerp(mood.high, 0.35), 4, n)
+		c.lower.Color = ColorSequence.new({
+			key(0, mix(mood.low, 1, n)), key(0.1, mix(mood.low, 1, n)), key(0.4, mix(mood.mid, 2, n)),
+			key(0.74, mix(mood.high, 3, n)), key(1, waist),
+		})
+		c.upper.Color = ColorSequence.new(waist, ZENITH:Lerp(FROZEN[4], t))
+	end
+	for _, c in cloudParts do
+		local warm = rgb(238, 104, 146):Lerp(rgb(255, 168, 116), c.warm)
+		local cool = rgb(82, 66, 170):Lerp(rgb(140, 98, 206), c.warm)
+		c.part.Color = warm:Lerp(cool, c.night):Lerp(rgb(70, 86, 160):Lerp(rgb(126, 150, 212), c.warm), t)
+	end
+	for i, p in sunParts do -- the sun goes down
+		p.CFrame = sunHomes[i] - Vector3.new(0, 260 * t, 0)
+	end
+end
+
+local function paintAurora(clock: number, t: number)
+	for _, r in ribbons do
+		local strength = if r.early then 0.75 + 0.25 * t else math.clamp((t - 0.4) / 0.55, 0, 1)
+		local visible = strength > 0.01
+		local changed = math.abs(strength - r.shown) > 0.02
+		if changed then r.shown = strength end
+		local swing = 2.2 * math.sin(clock * 0.06 + r.phase) -- the whole curtain drifts sideways
+		for _, ray in r.rays do
+			if changed then
+				local light = ray.glow * strength
+				ray.beam.Enabled = visible
+				-- Keys sit on the beam's own segments (sixteenths), so the fades come out as drawn here.
+				ray.beam.Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1 / 16, 1 - 0.25 * light),
+					NumberSequenceKeypoint.new(2 / 16, 1 - 0.7 * light), NumberSequenceKeypoint.new(3 / 16, 1 - light),
+					NumberSequenceKeypoint.new(4 / 16, 1 - 0.92 * light), NumberSequenceKeypoint.new(7 / 16, 1 - 0.48 * light),
+					NumberSequenceKeypoint.new(11 / 16, 1 - 0.14 * light), NumberSequenceKeypoint.new(1, 1),
+				})
+			end
+			if visible then
+				local at = toward(ray.azimuth + swing, ray.up, AURORA_FAR) + Vector3.new(0, math.sin(clock * 0.22 + ray.phase) * 8, 0)
+				ray.low.Position = at
+				ray.high.Position = at + Vector3.new(0, ray.tall * (1 + 0.1 * math.sin(clock * 0.31 + ray.phase * 1.7)), 0)
+			end
+		end
+	end
 end
 
 function Sky.setBiome(index: number)
@@ -4588,62 +6364,55 @@ function Sky.setBiome(index: number)
 	for i, p in petals do
 		p.Color = biome.head:Lerp(biome.accent, if i % 4 == 0 then 0.6 else 0.1)
 	end
-	for _, ray in rays do
-		local base = mood.aurora[1]:Lerp(mood.aurora[2], ray.blend * 0.45)
-		ray.beam.Color = ColorSequence.new(base, mood.aurora[2])
+	local sun = mood.sun
+	for i, p in sunParts do
+		if sun then
+			local at = toward(sun.X, sun.Y, 940)
+			p.Size = Vector3.new(sun.Z * 1.45, sun.Z * 1.45, 1)
+			sunHomes[i] = CFrame.lookAt(at, Vector3.new(0, at.Y, 0)) * CFrame.Angles(0, 0, i * math.pi / 8)
+		else
+			sunHomes[i] = CFrame.new(0, -400, 0)
+		end
 	end
+	paintedAt = -1
+	paintSky(shown)
 end
 Sky.setBiome(1)
 
-local function paintAurora(clock: number, t: number)
-	local strength = math.clamp((t - 0.4) / 0.55, 0, 1)
-	for _, ray in rays do
-		ray.beam.Enabled = strength > 0.01
-		if strength > 0.01 then
-			local wave = math.sin(clock * 0.35 + ray.phase)
-			local alpha = strength * (0.3 + 0.2 * math.sin(clock * 0.7 + ray.phase * 1.7))
-			local at = ray.at + Vector3.new(wave * 14, math.sin(clock * 0.25 + ray.phase) * 10, 0)
-			ray.low.Position = at
-			ray.high.Position = at + Vector3.new(wave * 22, ray.tall + wave * 24, 0)
-			ray.beam.Transparency = NumberSequence.new({
-				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.14, 1 - alpha),
-				NumberSequenceKeypoint.new(0.45, 1 - alpha * 0.55), NumberSequenceKeypoint.new(1, 1),
-			})
-		end
-	end
+local function pick(pair: { any }, t: number): any
+	return if type(pair[1]) == "number" then pair[1] + (pair[2] - pair[1]) * t else pair[1]:Lerp(pair[2], t)
 end
 
 local accumulator = 1
 function Sky.update(dt: number, clock: number, camera: Vector3)
 	shown += (target - shown) * math.min(1, dt * 1.5)
+	if math.abs(target - shown) < 0.0005 then shown = target end
 	local t = shown
 	for _, callback in listeners do callback(t, dt, clock) end
 	movePetals(clock, camera, t)
+	auroraRoot.CFrame = CFrame.new(camera)
 	snowAnchor.CFrame = CFrame.new(camera.X, camera.Y + 24, camera.Z)
 	flyAnchor.CFrame = CFrame.new(camera.X, 5, camera.Z)
 	accumulator += dt
 	if accumulator < 0.1 then return end
-	local k = math.min(1, accumulator * 1.6)
 	accumulator = 0
 
-	Lighting.ClockTime = glide("clock", mood.clock, t, k) % 24
-	Lighting.Brightness = glide("bright", mood.bright, t, k)
-	local ambient: Color3 = glide("ambient", mood.ambient, t, k)
+	Lighting.ClockTime = pick(LIGHT.clock, t)
+	Lighting.Brightness = pick(LIGHT.bright, t)
+	local ambient: Color3 = pick(LIGHT.ambient, t)
 	Lighting.OutdoorAmbient = ambient
-	Lighting.Ambient = ambient:Lerp(Color3.new(0, 0, 0), 0.22)
-	atmosphere.Density = glide("density", mood.density, t, k)
-	atmosphere.Haze = glide("haze", mood.haze, t, k)
-	atmosphere.Color = glide("air", mood.air, t, k)
-	atmosphere.Decay = glide("decay", mood.decay, t, k)
-	grade.TintColor = glide("tint", mood.tint, t, k)
-	grade.Saturation = glide("saturation", mood.saturation, t, k)
-	grade.Contrast = 0.05 + t * 0.08
-	clouds.Cover = glide("cover", mood.cover, t, k)
-	clouds.Color = atmosphere.Color:Lerp(Color3.new(1, 1, 1), 0.6 - t * 0.4)
+	Lighting.Ambient = ambient:Lerp(Color3.new(0, 0, 0), 0.15)
+	atmosphere.Density = pick(LIGHT.density, t)
+	atmosphere.Color = pick(LIGHT.air, t)
+	atmosphere.Decay = pick(LIGHT.decay, t)
+	grade.TintColor = pick(LIGHT.tint, t)
+	grade.Saturation = pick(LIGHT.saturation, t)
+	grade.Contrast = 0.05 + t * 0.04
 	snow.Rate = t * t * 130
 	-- Fireflies wake with the dusk and are gone once everything is frozen.
 	fireflies.Rate = 40 * math.clamp(0.2 + t * 2, 0, 1) * math.clamp((0.95 - t) * 3, 0, 1)
 	fireflies.Color = ColorSequence.new(mood.firefly:Lerp(Color3.fromRGB(170, 225, 255), t * t))
+	paintSky(t)
 	paintAurora(clock, t)
 end
 
@@ -4651,7 +6420,7 @@ return Sky
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="28">
+        <Item class="LocalScript" referent="36">
           <Properties>
             <string name="Name">World</string>
             <string name="Source"><![CDATA[--!strict
@@ -4672,6 +6441,7 @@ end
 
 local biome = 0
 local loading = false
+local owned = 0 -- upgrade levels bought so far
 local generation = 0
 local pending: { number } = {}
 
@@ -4714,7 +6484,6 @@ event("Stats").OnClientEvent:Connect(function(data, percent)
 	-- Accepts either a table or positional (flakes, percent, nextCost).
 	Sky.setProgress(if type(data) == "table" then data.percent else percent)
 end)
-local owned = 0
 event("Levels").OnClientEvent:Connect(function(levels: { [string]: number })
 	local total = 0
 	for _, level in levels do total += level end

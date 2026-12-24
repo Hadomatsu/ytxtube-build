@@ -29,7 +29,7 @@ end
 
 -- Reused spots that puff glitter and cold mist.
 local pool: { { part: Part, glitter: ParticleEmitter, mist: ParticleEmitter } } = {}
-for i = 1, if PHONE then 12 else 24 do
+for i = 1, if PHONE then 10 else 16 do
 	local part = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, -50, 0), Color3.new(1, 1, 1))
 	part.Transparency = 1
 	local glitter = emitter(part, "rbxasset://textures/particles/sparkles_main.dds", NumberRange.new(0.4, 1), NumberRange.new(3, 8))
@@ -51,7 +51,7 @@ type Shard = { part: Part, at: Vector3, speed: Vector3, spin: CFrame, turn: CFra
 local PARKED = CFrame.new(0, -50, 0)
 local shards: { Shard } = {}
 local liveShards = 0
-for i = 1, if PHONE then 40 else 90 do
+for i = 1, if PHONE then 30 else 54 do
 	local size = Vector3.new(0.1, 0.3 + i % 4 * 0.1, 0.16 + i % 3 * 0.05)
 	local part = Build.part(folder, size, PARKED, ICE:Lerp(Color3.new(1, 1, 1), i % 3 / 3), Enum.Material.Ice)
 	part.Shape = Enum.PartType.Wedge

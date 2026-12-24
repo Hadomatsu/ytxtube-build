@@ -16,6 +16,7 @@ end
 
 local biome = 0
 local loading = false
+local owned = 0 -- upgrade levels bought so far
 local generation = 0
 local pending: { number } = {}
 
@@ -58,7 +59,6 @@ event("Stats").OnClientEvent:Connect(function(data, percent)
 	-- Accepts either a table or positional (flakes, percent, nextCost).
 	Sky.setProgress(if type(data) == "table" then data.percent else percent)
 end)
-local owned = 0
 event("Levels").OnClientEvent:Connect(function(levels: { [string]: number })
 	local total = 0
 	for _, level in levels do total += level end

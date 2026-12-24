@@ -37,6 +37,30 @@ function Build.wedge(parent: Instance, size: Vector3, cf: CFrame, color: Color3,
 	return p
 end
 
+-- A four sided pyramid standing on cf, its point straight up. Four corner wedges.
+function Build.pyramid(parent: Instance, cf: CFrame, width: number, height: number, depth: number, color: Color3, material: Enum.Material?): { BasePart }
+	local parts: { BasePart } = {}
+	for k = 0, 3 do
+		local w, d = width / 2, depth / 2
+		if k % 2 == 1 then w, d = d, w end
+		local p = Instance.new("CornerWedgePart")
+		setup(p, Vector3.new(w, height, d), cf * CFrame.Angles(0, k * math.pi / 2, 0) * CFrame.new(-w / 2, height / 2, d / 2), color, material)
+		p.Parent = parent
+		parts[k + 1] = p
+	end
+	return parts
+end
+
+-- A flat gable: a triangle seen from the front (Z), depth thick. Two wedges.
+function Build.gable(parent: Instance, cf: CFrame, width: number, height: number, depth: number, color: Color3, material: Enum.Material?): { BasePart }
+	local parts: { BasePart } = {}
+	for k, side in { -1, 1 } do
+		parts[k] = Build.wedge(parent, Vector3.new(depth, height, width / 2),
+			cf * CFrame.new(side * width / 4, height / 2, 0) * CFrame.Angles(0, -side * math.pi / 2, 0), color, material)
+	end
+	return parts
+end
+
 -- A flat round disc lying on the ground plane.
 function Build.disc(parent: Instance, at: Vector3, width: number, height: number, color: Color3, material: Enum.Material?): Part
 	return Build.part(parent, Vector3.new(height, width, width), CFrame.new(at) * CFrame.Angles(0, 0, math.pi / 2), color, material, "cylinder")

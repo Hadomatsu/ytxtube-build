@@ -1,13 +1,16 @@
 --!strict
 -- Renders the field as seen from first person, in two layers.
 --
--- Far layer, every cell: a stalk, a head and a snow tile (hidden until frozen). Static.
--- Near layer: a pool of detail rigs (petals, bells, leaves, grass) that add to the far parts of
--- the cells around the camera. When you walk, rigs are taken from behind you and reused ahead.
+-- Far layer, every cell: a stalk, a head and a trim part (second tier, seed disc or glowing eye)
+-- that keeps the flower's outline. When a plant freezes, its trim part becomes its snow tile.
+-- Detail layer: pools of rigs that add to the far parts of the cells around the camera. The
+-- nearest cells get "full" rigs (bloom, leaves, grass), a ring around them "bloom" rigs. When you
+-- walk, rigs are taken from behind you and reused ahead.
 --
--- Part budget with GRID = 64 and at most MAX_PIECES (20) parts per rig:
---   far   4096 x 3 + 1 turf                    = 12289 (4096 of them invisible until frozen)
---   near  377 rigs x 20 = 7540 on desktop, 149 rigs x 20 = 2980 on phones
+-- Part budget with GRID = 64:
+--   far     4096 x 3 + 1 turf = 12289
+--   detail  at most DETAIL_PARTS: 6780 on desktop, 2680 on phones. The ring of bloom rigs is as
+--           wide as that budget allows for the meadow's flower.
 -- Only native part shapes, no SpecialMesh, no shadows. Per frame work is limited to plants near
 -- the camera (half of them each frame) and to a capped number of freezing plants.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -17,13 +20,16 @@ local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Co
 local Effects = require(script.Parent.Effects)
 
 local PHONE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
-local DETAIL_CELLS = if PHONE then 7 else 11 -- radius of the near layer
+local DETAIL_CELLS = if PHONE then 11 else 16 -- widest radius of the detail layer
+local FULL_RIGS = if PHONE then 81 else 253 -- cells within 5 or 9 cells of the camera
+local DETAIL_PARTS = if PHONE then 2680 else 6780
+-- Meadows with a big landmark get a slightly smaller detail layer, so their total stays the same.
+local DETAIL_LESS: { [string]: number } = if PHONE then { clover = 40, sunflower = 350, ember = 30 } else { sunflower = 620 }
 local SWAY_RADIUS = if PHONE then 16 else 25 -- studs
 local ANIMATE_RADIUS = if PHONE then 48 else 75 -- studs; farther plants just change colour
 local MAX_ANIMATED = if PHONE then 50 else 130 -- plants animated in one frame
 local MAX_FLIPS = if PHONE then 120 else 250 -- plants that change without animation, per frame
 local NEW_RIGS, MOVED_RIGS = 5, 14 -- per frame
-local MAX_PIECES = 20
 local LOAD_SLICE = 0.007 -- seconds of building per frame
 
 local FREEZE_TIME = 0.75
@@ -34,31 +40,38 @@ local BRUSH_RADIUS = 4.5 -- plants lean out of your way
 local ICE = Color3.fromRGB(178, 226, 255)
 local ICE_DEEP = Color3.fromRGB(104, 164, 218)
 local SNOW = Color3.fromRGB(234, 243, 255)
+local PARKED = CFrame.new(0, -60, 0) -- unused rigs wait here
 local FLASH = Color3.new(1, 1, 1)
-local CLASSES = { 0.84, 1, 1.16 } -- plant sizes
+local CLASSES = { 0.5, 0.74, 0.98, 1.22 } -- plant sizes
 
-local BALL, BLOCK, ROUND, WEDGE = Enum.PartType.Ball, Enum.PartType.Block, Enum.PartType.Cylinder, Enum.PartType.Wedge
+local BLOCK, ROUND, WEDGE = Enum.PartType.Block, Enum.PartType.Cylinder, Enum.PartType.Wedge
 local PLAIN, FROZEN = Enum.Material.SmoothPlastic, Enum.Material.Ice
 
 type Role = "stem" | "leaf" | "head" | "accent" | "glow" | "crystal"
 type Piece = { shape: Enum.PartType, size: Vector3, offset: CFrame, role: Role }
 type Look = { shape: Enum.PartType, far: Vector3, near: Vector3, offset: CFrame }
-type Species = { head: Look, pieces: { Piece } }
+type Trim = { shape: Enum.PartType, size: Vector3, offset: CFrame, role: Role }
+type Species = {
+	head: Look, trim: Trim, pieces: { Piece },
+	bloom: number, -- the first `bloom` pieces make a bloom rig
+	roll: number, -- how far the head is turned from one plant size to the next
+}
 type Sized = {
-	height: number, headFar: Vector3, headNear: Vector3, headOffset: CFrame,
+	height: number, headFar: Vector3, headNear: Vector3, headOffset: CFrame, trimSize: Vector3, trimOffset: CFrame,
 	sizes: { Vector3 }, offsets: { CFrame }, rise: { number },
 }
-type Rig = { parts: { Part }, owner: Plant?, class: number, shade: number, frozen: boolean? }
+type Rig = { parts: { Part }, full: boolean, owner: Plant?, class: number, shade: number, frozen: boolean? }
 type Plant = {
 	base: Vector3, yaw: number, lean: number, phase: number, class: number, shade: number,
 	tiltX: number, tiltZ: number, stage: number, -- 0 alive, 1 freezing, 2 frozen
 	startAt: number, instant: boolean, progress: number,
-	stalk: Part, head: Part, tile: Part, tileSize: number, round: boolean, rig: Rig?,
+	stalk: Part, head: Part, rig: Rig?,
+	tile: Part, tileAt: CFrame, tileSize: number, laid: boolean, round: boolean, -- not laid: the tile part is the trim
 }
 
 local Plants = {}
 local plants: { Plant } = {}
-local rigs: { Rig } = {}
+local fullRigs: { Rig }, bloomRigs: { Rig } = {}, {}
 local active: { Plant } = {}
 local loaded = false
 local loadId = 0
@@ -91,6 +104,7 @@ for z = -DETAIL_CELLS, DETAIL_CELLS do
 	end
 end
 table.sort(around, function(a: { d: number }, b: { d: number }) return a.d < b.d end)
+local detailCells = 0 -- how many of these cells get a rig in the current meadow
 
 ---------------------------------------------------------------------------------------------------
 -- Flowers. Built at size 1 with the root at the origin; h is the height of the bloom.
@@ -104,112 +118,42 @@ local function species(id: string, h: number): Species
 	local function add(shape: Enum.PartType, size: Vector3, offset: CFrame, role: Role)
 		table.insert(pieces, { shape = shape, size = size, offset = offset, role = role })
 	end
-	local function ball(d: number, at: CFrame, role: Role) add(BALL, Vector3.new(d, d, d), at, role) end
+	local function box(x: number, y: number, z: number, at: CFrame, role: Role) add(BLOCK, Vector3.new(x, y, z), at, role) end
 	local function disc(d: number, thick: number, at: CFrame, role: Role) add(ROUND, Vector3.new(thick, d, d), at * UPRIGHT, role) end
 	-- A pointed leaf rising from `at`, `out` radians away from upright.
 	local function blade(length: number, width: number, at: CFrame, out: number, role: Role)
-		add(WEDGE, Vector3.new(0.07, length, width), at * CFrame.Angles(out, 0, 0) * CFrame.new(0, length / 2, 0) * CFrame.Angles(0, math.pi / 2, 0), role)
+		add(WEDGE, Vector3.new(0.09, length, width), at * CFrame.Angles(out, 0, 0) * CFrame.new(0, length / 2, 0) * CFrame.Angles(0, math.pi / 2, 0), role)
 	end
 	local function ring(angle: number, radius: number, y: number): CFrame
 		return CFrame.new(0, y, 0) * CFrame.Angles(0, angle, 0) * CFrame.new(0, 0, radius)
 	end
+	-- `count` flat points around `at`, each `reach` long from the middle. One wedge makes a whole
+	-- point: its sharp corner is the tip and its square corner hides under the next point.
+	-- `lift` tilts every other point, so neighbours catch the light differently.
+	local function star(count: number, reach: number, tip: number, thick: number, lift: number, at: CFrame, role: Role)
+		local half, notch = tip / 2, math.tan(math.pi / count)
+		local leg = notch / (math.sin(half) + notch * math.cos(half)) * reach
+		local width = leg * math.tan(tip)
+		local along = Vector3.new(math.sin(half), 0, math.cos(half))
+		local across = Vector3.new(-math.cos(half), 0, math.sin(half))
+		for k = 1, count do
+			local middle = Vector3.new(0, 0, reach) - along * (leg / 2) - across * (width / 2)
+			add(WEDGE, Vector3.new(thick, leg, width),
+				at * CFrame.Angles(0, k / count * TURN, 0) * CFrame.Angles(if k % 2 == 0 then lift else -lift, 0, 0) * CFrame.fromMatrix(middle, Vector3.new(0, -1, 0), along, across), role)
+		end
+	end
 	-- A thin side stem from the ground; returns the frame of its tip.
 	local function shoot(angle: number, length: number, out: number): CFrame
 		local root = ring(angle, 0.12, 0) * CFrame.Angles(out, 0, 0)
-		add(BLOCK, Vector3.new(0.09, length, 0.09), root * CFrame.new(0, length / 2, 0), "stem")
+		box(0.12, length, 0.12, root * CFrame.new(0, length / 2, 0), "stem")
 		return root * CFrame.new(0, length, 0)
 	end
-	local function grass(count: number, length: number)
+	-- Broad pointed leaves around the foot of the plant.
+	local function grass(count: number, length: number, width: number)
 		for k = 1, count do
-			blade(length * rng:NextNumber(0.75, 1.2), rng:NextNumber(0.4, 0.7),
-				ring(k / count * TURN + rng:NextNumber(-0.5, 0.5), rng:NextNumber(0.35, 1.35), -0.05), rng:NextNumber(0.1, 0.55), "leaf")
+			blade(length * rng:NextNumber(0.75, 1.2), width * rng:NextNumber(0.75, 1.25),
+				ring(k / count * TURN + rng:NextNumber(-0.5, 0.5), rng:NextNumber(0.3, 1.1), -0.05), rng:NextNumber(0.1, 0.55), "leaf")
 		end
-	end
-
-	local top = CFrame.new(0, h, 0)
-	local head: Look
-
-	if id == "poppy" then
-		-- Open cup of four round petals, a nodding bud and a crowned seed pod.
-		top *= CFrame.Angles(0.35, 0, 0)
-		head = { shape = ROUND, far = Vector3.new(0.4, 1.9, 1.9), near = Vector3.new(0.16, 1.1, 1.1), offset = top * UPRIGHT }
-		for k = 0, 3 do
-			local lift = if k % 2 == 0 then 0.16 else 0.24
-			disc(1.3, 0.07, top * CFrame.Angles(0, k * TURN / 4, 0) * CFrame.new(0, lift, 0.55) * CFrame.Angles(-0.6, 0, 0), "head")
-		end
-		ball(0.52, top * CFrame.new(0, 0.2, 0), "accent")
-		ball(0.42, shoot(2.2, h * 0.72, 0.28), "leaf")
-		local pod = shoot(4.4, h * 0.85, 0.24)
-		ball(0.4, pod, "leaf")
-		disc(0.46, 0.08, pod * CFrame.new(0, 0.2, 0), "accent")
-		grass(8, 1.4)
-	elseif id == "sunflower" then
-		-- Big face of twelve pointed rays: three thin squares turned against each other.
-		top *= CFrame.Angles(1.05, 0, 0)
-		head = { shape = ROUND, far = Vector3.new(0.2, 2.4, 2.4), near = Vector3.new(0.12, 2, 2), offset = top * UPRIGHT }
-		for k = 0, 2 do
-			add(BLOCK, Vector3.new(1.95, 0.05, 1.95), top * CFrame.new(0, 0.03 + k * 0.03, 0) * CFrame.Angles(0, k * TURN / 12, 0), "head")
-		end
-		disc(1.25, 0.24, top * CFrame.new(0, 0.12, 0), "accent")
-		disc(1.1, 0.16, top * CFrame.new(0, -0.12, 0), "leaf")
-		for k = 0, 1 do
-			disc(1.15, 0.06, ring(k * math.pi + 1.3, 0.6, h * (0.38 + k * 0.17)) * CFrame.Angles(0.35, 0, 0), "leaf")
-		end
-		local small = shoot(1.9, h * 0.6, 0.3) * CFrame.Angles(0.5, -1.9, 0)
-		disc(1.15, 0.1, small, "head")
-		disc(0.6, 0.18, small * CFrame.new(0, 0.05, 0), "accent")
-		grass(6, 1.8)
-	elseif id == "lavender" then
-		-- A sheaf of slim spikes with whorls of florets.
-		head = { shape = ROUND, far = Vector3.new(h * 0.5, 0.56, 0.56), near = Vector3.new(h * 0.5, 0.28, 0.28), offset = CFrame.new(0, h * 0.8, 0) * UPRIGHT }
-		for k = 0, 3 do
-			disc(0.64 - k * 0.09, 0.24, CFrame.new(0, h * (0.62 + k * 0.125), 0) * CFrame.Angles(0.12, k, 0), "head")
-		end
-		blade(0.6, 0.36, CFrame.new(0, h * 0.99, 0), 0.08, "accent")
-		for k = 0, 3 do
-			local tip = shoot(k * TURN / 4 + 0.4, h * (0.5 + k % 2 * 0.16), 0.2 + k * 0.05)
-			disc(0.32, h * 0.4, tip * CFrame.new(0, h * 0.12, 0), "head")
-		end
-		grass(5, 1.5)
-	elseif id == "foxglove" then
-		-- A tall spire hung with bells, largest at the bottom.
-		head = { shape = ROUND, far = Vector3.new(h * 0.52, 0.85, 0.85), near = Vector3.new(h * 0.46, 0.17, 0.17), offset = CFrame.new(0, h * 0.78, 0) * UPRIGHT }
-		for k = 0, 5 do
-			local s = 1.1 - k * 0.13
-			local bell = ring(k * 2.4, 0.04, h * (0.6 + k * 0.075)) * CFrame.Angles(2.45, 0, 0)
-			disc(0.52 * s, 0.7 * s, bell * CFrame.new(0, 0.4 * s, 0), "head")
-			disc(0.74 * s, 0.14 * s, bell * CFrame.new(0, 0.76 * s, 0), "accent")
-		end
-		blade(0.75, 0.3, CFrame.new(0, h * 0.96, 0), 0.12, "head")
-		grass(5, 2)
-	elseif id == "ember" then
-		-- A flame: pointed petals around a glowing core, with coals on side shoots.
-		head = { shape = BLOCK, far = Vector3.new(1.05, 1.05, 1.05), near = Vector3.new(0.5, 0.5, 0.5),
-			offset = CFrame.new(0, h, 0) * CFrame.Angles(0.615, 0, math.pi / 4) }
-		for k = 0, 5 do
-			local inner = k % 2 == 0
-			blade(if inner then 1.75 else 1.25, 0.72, ring(k * TURN / 6, 0.22, h - 0.35), if inner then 0.22 else 0.62, "head")
-		end
-		ball(0.62, CFrame.new(0, h + 0.12, 0), "glow")
-		for k = 0, 1 do
-			ball(0.38, shoot(k * 2.6 + 0.8, h * (0.62 - k * 0.14), 0.36), "glow")
-		end
-		grass(7, 1.4)
-	else
-		-- Clover: round pompom of pointed florets over three-part leaves.
-		head = { shape = BALL, far = Vector3.new(1.25, 1.25, 1.25), near = Vector3.new(0.72, 0.72, 0.72), offset = top }
-		for k = 0, 5 do
-			blade(0.86, 0.78, ring(k * TURN / 6, 0.1, h - 0.22), if k % 2 == 0 then 1.15 else 0.5, "head")
-		end
-		disc(0.62, 0.16, top * CFrame.new(0, -0.3, 0), "accent")
-		ball(0.72, shoot(2.6, h * 0.62, 0.4), "head")
-		for t = 0, 1 do
-			local hub = ring(t * 2.8 + 0.6, 0.75, h * (0.24 + t * 0.12)) * CFrame.Angles(0.2, 0, 0)
-			for k = 0, 2 do
-				disc(0.74, 0.06, hub * CFrame.Angles(0, k * TURN / 3, 0) * CFrame.new(0, 0.02 * k, 0.36) * CFrame.Angles(-0.2, 0, 0), "leaf")
-			end
-		end
-		grass(3, 1)
 	end
 
 	-- Ice that breaks out of the ground when the plant freezes.
@@ -217,8 +161,108 @@ local function species(id: string, h: number): Species
 		local length = 1.7 - k * 0.5
 		add(WEDGE, Vector3.new(0.42, length, 0.5), ring(k * 2.7 + 1, 0.55, 0) * CFrame.Angles(0.35, k, 0) * CFrame.new(0, length / 2 - 0.1, 0), "crystal")
 	end
-	assert(#pieces <= MAX_PIECES, "too many parts per plant")
-	return { head = head, pieces = pieces }
+
+	local top = CFrame.new(0, h, 0)
+	local head: Look
+	local trim: Trim
+	local bloom = 0
+	local roll = 0
+
+	if id == "poppy" then
+		-- Open cup of broad petals around a black centre.
+		top *= CFrame.Angles(0.3, 0, 0)
+		-- An upside-down wedge: flat rim, sloping underside.
+		head = { shape = WEDGE, far = Vector3.new(1.75, 0.8, 1.75), near = Vector3.new(1.15, 0.14, 1.15), offset = top * CFrame.Angles(0, 0, math.pi) }
+		trim = { shape = BLOCK, size = Vector3.new(0.65, 0.3, 0.65), offset = top * CFrame.new(0, 0.45, 0), role = "accent" }
+		for k = 0, 5 do
+			box(1.05, 0.12, 0.9, top * CFrame.Angles(0, k * TURN / 6, 0) * CFrame.new(0, 0.28, 0.76) * CFrame.Angles(-0.75, 0, 0), "head")
+		end
+		disc(0.58, 0.36, top * CFrame.new(0, 0.2, 0), "accent")
+		bloom = #pieces
+		local bud = shoot(2.2, h * 0.7, 0.3)
+		box(0.4, 0.5, 0.4, bud, "head")
+		grass(6, 1.15, 0.6)
+	elseif id == "sunflower" then
+		-- Eight chunky pointed petals around a big brown face.
+		top *= CFrame.Angles(1.05, 0, 0)
+		head = { shape = BLOCK, far = Vector3.new(2.1, 0.2, 2.1), near = Vector3.new(1.4, 0.16, 1.4), offset = top * CFrame.Angles(0, math.pi / 4, 0) }
+		roll = 0.45
+		trim = { shape = ROUND, size = Vector3.new(0.3, 1.2, 1.2), offset = top * CFrame.new(0, 0.12, 0) * UPRIGHT, role = "accent" }
+		star(8, 1.55, math.rad(62), 0.24, 0.05, top, "head")
+		disc(1.35, 0.3, top * CFrame.new(0, 0.1, 0), "accent")
+		bloom = #pieces
+		disc(1.2, 0.2, top * CFrame.new(0, -0.16, 0), "leaf")
+		for k = 0, 1 do
+			box(0.8, 0.1, 1.25, ring(k * math.pi + 1.3, 0.75, h * (0.42 + k * 0.14)) * CFrame.Angles(0.35, 0, 0), "leaf")
+		end
+		grass(3, 1.35, 0.75)
+	elseif id == "lavender" then
+		-- A spike of stacked blocks, each turned against the one below, with a smaller spike beside it.
+		head = { shape = BLOCK, far = Vector3.new(0.44, h * 0.56, 0.44), near = Vector3.new(0.4, h * 0.5, 0.4), offset = CFrame.new(0, h * 0.86, 0) }
+		trim = { shape = BLOCK, size = Vector3.new(0.74, h * 0.3, 0.74), offset = CFrame.new(0, h * 0.76, 0) * CFrame.Angles(0, 0.7, 0), role = "head" }
+		for k = 0, 4 do
+			local w = 0.76 - k * k * 0.026
+			box(w, 0.34, w, CFrame.new(0, h * 0.62 + k * 0.4, 0) * CFrame.Angles(0, k * 0.8, 0), "head")
+		end
+		bloom = #pieces
+		local tip = shoot(0.8, h * 0.5, 0.3)
+		for k = 0, 2 do
+			local w = 0.6 - k * 0.12
+			box(w, 0.3, w, tip * CFrame.new(0, k * 0.34, 0) * CFrame.Angles(0, k * 0.75, 0), "head")
+		end
+		grass(6, 1.25, 0.6)
+	elseif id == "foxglove" then
+		-- A tall spire hung with flared bells, largest at the bottom.
+		head = { shape = WEDGE, far = Vector3.new(0.7, h * 0.56, 0.6), near = Vector3.new(0.2, h * 0.5, 0.2), offset = CFrame.new(0, h * 0.78, -0.2) }
+		trim = { shape = WEDGE, size = Vector3.new(0.95, h * 0.44, 0.6), offset = CFrame.new(0, h * 0.7, 0.3) * CFrame.Angles(0, math.pi, 0), role = "head" }
+		local bells: { { at: CFrame, s: number } } = {}
+		for k = 0, 5 do
+			local s = 1.15 - k * 0.12
+			bells[k + 1] = { at = ring(k * 2.4, 0.4 * s, h * (0.52 + k * 0.085)) * CFrame.Angles(-0.3, 0, 0), s = s }
+		end
+		for _, b in bells do
+			add(WEDGE, Vector3.new(0.56, 0.95, 0.56) * b.s, b.at * CFrame.Angles(0, math.pi, 0), "head")
+		end
+		bloom = #pieces
+		for _, b in bells do
+			box(0.74 * b.s, 0.2 * b.s, 0.7 * b.s, b.at * CFrame.new(0, -0.42 * b.s, 0.02), "head")
+			box(0.32 * b.s, 0.24 * b.s, 0.32 * b.s, b.at * CFrame.new(0, -0.6 * b.s, 0.02), "accent")
+		end
+		blade(0.55, 0.24, CFrame.new(0, h, 0), 0.05, "leaf")
+		grass(2, 1.5, 0.85)
+	elseif id == "ember" then
+		-- A flat, chunky five point star with a smaller glowing star in the middle.
+		top *= CFrame.Angles(0.7, 0, 0)
+		head = { shape = BLOCK, far = Vector3.new(1.45, 0.3, 1.45), near = Vector3.new(0.7, 0.24, 0.7), offset = top }
+		trim = { shape = BLOCK, size = Vector3.new(0.8, 0.2, 0.8), offset = top * CFrame.new(0, 0.15, 0) * CFrame.Angles(0, math.pi / 4, 0), role = "glow" }
+		star(5, 1.2, math.rad(55), 0.3, 0, top, "head")
+		disc(0.52, 0.12, top * CFrame.new(0, 0.15, 0), "glow")
+		bloom = #pieces
+		star(5, 0.56, math.rad(55), 0.12, 0, top * CFrame.new(0, 0.14, 0), "glow")
+		grass(5, 1.2, 0.7)
+	else
+		-- Clover: a puffy faceted ball over big leaves of three pads.
+		-- Three cubes, each turned an eighth about its own axis: together an even, many-sided ball.
+		-- The whole ball is tipped so that the far head, a single cube, stands on its corner.
+		local corner = top * CFrame.Angles(0.615, 0, math.pi / 4)
+		local ball = corner * CFrame.Angles(0, -math.pi / 4, 0)
+		head = { shape = BLOCK, far = Vector3.new(0.9, 0.9, 0.9), near = Vector3.new(0.86, 0.86, 0.86), offset = corner }
+		-- Far away the trim is a leaf, so the meadow stays green between the white balls.
+		trim = { shape = ROUND, size = Vector3.new(0.12, 2.5, 2.5), offset = CFrame.new(0.5, h * 0.42, 0.4) * CFrame.Angles(0.3, 0, 0.1) * UPRIGHT, role = "leaf" }
+		box(0.86, 0.86, 0.86, ball * CFrame.Angles(math.pi / 4, 0, 0), "head")
+		box(0.86, 0.86, 0.86, ball * CFrame.Angles(0, 0, math.pi / 4), "head")
+		for t = 0, 1 do
+			local hub = ring(t * 2.8 + 0.6, 1.05, h * (0.46 - t * 0.14)) * CFrame.Angles(0.3, 0, 0)
+			for k = 0, 2 do
+				disc(1.6, 0.14, hub * CFrame.Angles(0, k * TURN / 3, 0) * CFrame.new(0, 0.03 * k, 0.82) * CFrame.Angles(-0.2, 0, 0), "leaf")
+			end
+			if t == 0 then bloom = #pieces end -- one big leaf shows from farther away too
+		end
+		local bud = shoot(2.6, h * 0.6, 0.4)
+		for k = 0, 1 do box(0.46, 0.44, 0.46, bud * CFrame.Angles(k * 0.8, 0.4, k * 0.7), "head") end
+		grass(2, 1.1, 0.5)
+	end
+	return { head = head, trim = trim, pieces = pieces, bloom = bloom, roll = roll }
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -231,11 +275,14 @@ local iced: { [string]: Color3 } = {}
 
 local function prepare(biome: any)
 	current = species(biome.id, biome.height)
+	detailCells = math.min(#around, FULL_RIGS + (DETAIL_PARTS - (DETAIL_LESS[biome.id] or 0) - FULL_RIGS * #current.pieces) // current.bloom)
 	table.clear(sized)
 	for c, scale in CLASSES do
 		local s: Sized = {
 			height = biome.height * scale, headFar = current.head.far * scale, headNear = current.head.near * scale,
-			headOffset = current.head.offset.Rotation + current.head.offset.Position * scale,
+			headOffset = current.head.offset.Rotation * CFrame.Angles(0, (c - 2) * current.roll, 0) + current.head.offset.Position * scale,
+			trimSize = current.trim.size * scale,
+			trimOffset = current.trim.offset.Rotation + current.trim.offset.Position * scale,
 			sizes = {}, offsets = {}, rise = {},
 		}
 		for k, piece in current.pieces do
@@ -252,7 +299,7 @@ local function prepare(biome: any)
 			return if shade == 1 then c:Lerp(dark, by) elseif shade == 3 then c:Lerp(white, by) else c
 		end
 		alive[shade] = {
-			stem = vary(biome.stem, 0.12), leaf = vary(biome.stem:Lerp(Color3.fromRGB(120, 176, 70), 0.22), 0.14),
+			stem = vary(biome.stem, 0.12), leaf = vary(biome.stem:Lerp(Color3.fromRGB(112, 184, 52), 0.6), 0.14),
 			head = vary(biome.head, 0.1), accent = biome.accent, glow = biome.accent, crystal = ICE,
 		}
 	end
@@ -268,7 +315,8 @@ end
 local function stalkSize(plant: Plant, stretch: number): Vector3
 	local h = sized[plant.class].height * stretch
 	-- Far away one leafy wedge stands in for stem and leaves; up close it is only the stem.
-	return if plant.rig then Vector3.new(0.17, h, 0.17) else Vector3.new(0.26, h, 1.1)
+	local rig = plant.rig
+	return if rig and rig.full then Vector3.new(0.2, h, 0.2) else Vector3.new(0.26, h, 1.1)
 end
 
 local function pose(plant: Plant, stretch: number, sunk: number, list: { BasePart }, cfs: { CFrame })
@@ -278,7 +326,7 @@ local function pose(plant: Plant, stretch: number, sunk: number, list: { BasePar
 	local n = #list
 	list[n + 1] = plant.stalk
 	-- The wedge's point is on its back edge, so shift it to end under the bloom.
-	cfs[n + 1] = root * CFrame.Angles(0, math.pi / 2, 0) * CFrame.new(0, s.height * stretch / 2, if rig then 0 else -0.5)
+	cfs[n + 1] = root * CFrame.Angles(0, math.pi / 2, 0) * CFrame.new(0, s.height * stretch / 2, if rig and rig.full then 0 else -0.5)
 	list[n + 2] = plant.head
 	local headAt = s.headOffset
 	cfs[n + 2] = root * (headAt + Vector3.new(0, headAt.Y * (stretch - 1), 0))
@@ -295,6 +343,9 @@ local function pose(plant: Plant, stretch: number, sunk: number, list: { BasePar
 			list[n + k] = part
 			cfs[n + k] = root * offset
 		end
+	elseif not plant.laid then
+		list[n + 3] = plant.tile
+		cfs[n + 3] = root * s.trimOffset
 	end
 end
 
@@ -310,10 +361,29 @@ local function paintRig(plant: Plant, rig: Rig, frozen: boolean)
 	rig.frozen, rig.shade = frozen, plant.shade
 end
 
+-- Sizes the far parts for a plant with or without a rig. The rig replaces the trim.
 local function setHeadAndStalk(plant: Plant)
 	local s = sized[plant.class]
 	plant.head.Size = if plant.rig then s.headNear else s.headFar
 	plant.stalk.Size = stalkSize(plant, 1)
+	if not plant.laid then plant.tile.Transparency = if plant.rig then 1 else 0 end
+end
+
+local function setTrim(plant: Plant)
+	local tile, trim = plant.tile, current.trim
+	plant.laid, plant.round = false, false
+	tile.Shape, tile.Size = trim.shape, sized[plant.class].trimSize
+	tile.Color = alive[plant.shade][trim.role]
+	tile.Material = if trim.role == "glow" then Enum.Material.Neon else PLAIN
+end
+
+-- Turns the trim into the plant's snow tile.
+local function layTile(plant: Plant, round: boolean)
+	local tile = plant.tile
+	plant.laid, plant.round = true, round
+	tile.Shape = if round then ROUND else BLOCK
+	tile.Color, tile.Material, tile.Transparency = SNOW, Enum.Material.Snow, 0
+	tile.CFrame = if round then plant.tileAt * UPRIGHT else plant.tileAt
 end
 
 local function setTile(plant: Plant, spread: number)
@@ -326,8 +396,8 @@ local function finish(plant: Plant, list: { BasePart }, cfs: { CFrame })
 	plant.stage, plant.progress = 2, 1
 	plant.stalk.Color, plant.stalk.Material = iced.stem, FROZEN
 	plant.head.Color, plant.head.Material = iced.head, FROZEN
+	if not plant.laid then layTile(plant, false) end
 	setTile(plant, 1)
-	plant.tile.Transparency = 0
 	setHeadAndStalk(plant)
 	if plant.rig then paintRig(plant, plant.rig, true) end
 	pose(plant, 1, 0, list, cfs)
@@ -374,10 +444,7 @@ local function animate(plant: Plant, n: number, age: number, list: { BasePart },
 
 	if before <= 0 then
 		-- Close by, the snow spreads as a round patch; far away a cheaper block does.
-		plant.round = true
-		plant.tile.Shape = ROUND
-		plant.tile.CFrame *= UPRIGHT
-		plant.tile.Transparency = 0
+		layTile(plant, true)
 	end
 	if before < 0.6 then setTile(plant, math.clamp(n / 0.6, 0.1, 1)) end
 	if before < 0.38 and n >= 0.38 then
@@ -404,54 +471,92 @@ local function giveRig(plant: Plant, rig: Rig, list: { BasePart }, cfs: { CFrame
 	rig.owner, plant.rig = plant, rig
 	if rig.class ~= plant.class then
 		rig.class = plant.class
-		for k, size in sized[plant.class].sizes do rig.parts[k].Size = size end
+		local sizes = sized[plant.class].sizes
+		for k, part in rig.parts do part.Size = sizes[k] end
 	end
 	paintRig(plant, rig, plant.stage == 2)
 	setHeadAndStalk(plant)
 	pose(plant, 1, 0, list, cfs)
 end
 
-local function newRig(plant: Plant): Rig
-	local rig: Rig = { parts = {}, owner = nil, class = plant.class, shade = 0, frozen = nil }
-	local s = sized[plant.class]
-	for k, piece in current.pieces do
-		rig.parts[k] = newPart(rigFolder, piece.shape, s.sizes[k], CFrame.new(plant.base), ICE, PLAIN)
+-- Takes a rig off its plant and parks it out of sight until it is needed again.
+local function dropRig(rig: Rig, list: { BasePart }, cfs: { CFrame })
+	local owner = rig.owner
+	if owner then owner.rig = nil end
+	rig.owner = nil
+	for _, part in rig.parts do
+		table.insert(list, part)
+		table.insert(cfs, PARKED)
 	end
-	table.insert(rigs, rig)
+end
+
+local function newRig(plant: Plant, full: boolean): Rig
+	local rig: Rig = { parts = {}, full = full, owner = nil, class = plant.class, shade = 0, frozen = nil }
+	local s = sized[plant.class]
+	for k = 1, if full then #current.pieces else current.bloom do
+		rig.parts[k] = newPart(rigFolder, current.pieces[k].shape, s.sizes[k], CFrame.new(plant.base), ICE, PLAIN)
+	end
+	table.insert(if full then fullRigs else bloomRigs, rig)
 	return rig
+end
+
+-- Rigs of one kind that are parked or stand outside the cells meant for that kind.
+local function spareRigs(pool: { Rig }, wanted: { [Plant]: boolean }): { Rig }
+	local found: { Rig } = {}
+	for _, rig in pool do
+		local owner = rig.owner
+		if not owner or wanted[owner] ~= rig.full then table.insert(found, rig) end
+	end
+	return found
 end
 
 local function placeRigs(cx: number, cz: number, list: { BasePart }, cfs: { CFrame })
 	if cx == lastX and cz == lastZ and settled then return end
 	lastX, lastZ, settled = cx, cz, true
-	local spare: { Rig }? = nil
+	local wanted: { [Plant]: boolean } = {} -- true: full rig, false: bloom rig
+	local order: { Plant } = {}
+	for k = 1, detailCells do
+		local x, z = cx + around[k].x, cz + around[k].z
+		if x >= 0 and z >= 0 and x < Config.GRID and z < Config.GRID then
+			local plant = plants[z * Config.GRID + x + 1]
+			wanted[plant] = k <= FULL_RIGS
+			table.insert(order, plant)
+		end
+	end
+	local spareFull: { Rig }?, spareBloom: { Rig }? = nil, nil
 	local made, moved = 0, 0
-	for _, cell in around do
-		local x, z = cx + cell.x, cz + cell.z
-		local plant = if x >= 0 and z >= 0 and x < Config.GRID and z < Config.GRID then plants[z * Config.GRID + x + 1] else nil
-		if plant and not plant.rig then
+	for _, plant in order do
+		local full = wanted[plant]
+		local old = plant.rig
+		-- A plant in the middle of freezing keeps its rig until it is done.
+		if old and old.full ~= full and plant.stage == 1 and plant.progress > 0 then
+			settled = false
+		elseif not old or old.full ~= full then
 			if made >= NEW_RIGS or moved >= MOVED_RIGS then
 				settled = false
 				return
 			end
-			if #rigs < #around then
+			local pool = if full then fullRigs else bloomRigs
+			local rig: Rig?
+			if #pool < (if full then FULL_RIGS else detailCells - FULL_RIGS) then
 				made += 1
-				giveRig(plant, newRig(plant), list, cfs)
+				rig = newRig(plant, full)
 			else
+				local spare = if full then spareFull else spareBloom
 				if not spare then
-					local found: { Rig } = {}
-					for _, rig in rigs do
-						local owner = rig.owner
-						if owner then
-							local ox, oz = Config.indexAt(owner.tile.Position)
-							if (ox - cx) ^ 2 + (oz - cz) ^ 2 > DETAIL_CELLS ^ 2 then table.insert(found, rig) end
-						end
-					end
-					spare = found
+					spare = spareRigs(pool, wanted)
+					if full then spareFull = spare else spareBloom = spare end
 				end
-				local rig = table.remove(spare :: { Rig })
-				if not rig then return end
+				rig = table.remove(spare :: { Rig })
 				moved += 1
+			end
+			if rig then
+				if old then
+					dropRig(old, list, cfs)
+					-- It may serve another plant in this same pass.
+					local spare = if old.full then spareFull else spareBloom
+					if spare and not table.find(spare, old) then table.insert(spare, old) end
+				end
 				giveRig(plant, rig, list, cfs)
 			end
 		end
@@ -469,7 +574,8 @@ function Plants.load(biomeIndex: number)
 	local mine = loadId
 	loaded = false
 	table.clear(active)
-	table.clear(rigs)
+	table.clear(fullRigs)
+	table.clear(bloomRigs)
 	rigFolder:ClearAllChildren()
 	for _, plant in plants do plant.rig = nil end
 	prepare(biome)
@@ -485,8 +591,11 @@ function Plants.load(biomeIndex: number)
 	local slice = os.clock()
 	for i = 1, Config.GRID * Config.GRID do
 		local cell = Config.cellPosition(i)
-		local base = cell + Vector3.new(rng:NextNumber(-1, 1), 0, rng:NextNumber(-1, 1))
-		local class, shade = rng:NextInteger(1, #CLASSES), rng:NextInteger(1, 3)
+		local base = cell + Vector3.new(rng:NextNumber(-1.2, 1.2), 0, rng:NextNumber(-1.2, 1.2))
+		-- Tall drifts and low clearings, and lower towards the landmark and the snow so the ground there shows.
+		local growth = 0.5 + 1.1 * math.noise(cell.X / 17 + biomeIndex * 9.3, cell.Z / 13 + 4.1) + rng:NextNumber(-0.3, 0.3)
+			- 0.45 * math.clamp(math.max((-cell.Z - 60) / 30, (cell.X - 30) / 30), 0, 1)
+		local class, shade = math.clamp(math.ceil(growth * #CLASSES), 1, #CLASSES), rng:NextInteger(1, 3)
 		local yaw = if facing then rng:NextNumber(-0.55, 0.55) else rng:NextNumber(0, TURN)
 		local lean = rng:NextNumber(-0.12, 0.12)
 		local tileSize = Config.CELL * rng:NextNumber(1.12, 1.3)
@@ -499,27 +608,21 @@ function Plants.load(biomeIndex: number)
 			plant.head.Shape = current.head.shape
 			plant.stalk.Color, plant.stalk.Material = stem, PLAIN
 			plant.head.Color, plant.head.Material = bloom, PLAIN
-			plant.tile.Transparency = 1
-			if plant.round then
-				plant.round = false
-				plant.tile.Shape = BLOCK
-			end
-			plant.tile.CFrame = tileAt
 			plant.base, plant.yaw, plant.lean, plant.class, plant.shade = base, yaw, lean, class, shade
-			plant.tileSize = tileSize
+			plant.tileAt, plant.tileSize = tileAt, tileSize
 		else
-			local tile = newPart(folder, BLOCK, Vector3.new(tileSize, 0.1, tileSize), tileAt, SNOW, Enum.Material.Snow)
-			tile.Transparency = 1
 			plant = {
 				base = base, yaw = yaw, lean = lean, phase = rng:NextNumber(0, 6), class = class, shade = shade,
 				tiltX = lean, tiltZ = 0, stage = 0, startAt = 0, instant = false, progress = 0,
 				stalk = newPart(folder, WEDGE, Vector3.new(0.26, s.height, 1.1), CFrame.new(base), stem, PLAIN),
 				head = newPart(folder, current.head.shape, s.headFar, CFrame.new(base), bloom, PLAIN),
-				tile = tile, tileSize = tileSize, round = false, rig = nil,
+				tile = newPart(folder, current.trim.shape, s.trimSize, CFrame.new(base), bloom, PLAIN),
+				tileAt = tileAt, tileSize = tileSize, laid = false, round = false, rig = nil,
 			} :: Plant
 			plants[i] = plant
 		end
 		plant.tiltX, plant.tiltZ, plant.stage, plant.progress = lean, 0, 0, 0
+		setTrim(plant)
 		setHeadAndStalk(plant)
 		pose(plant, 1, 0, list, cfs)
 		if os.clock() - slice > LOAD_SLICE then
