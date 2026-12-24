@@ -6,7 +6,7 @@ import sys
 
 import bpy
 import bmesh
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 OUT = sys.argv[1]
@@ -270,6 +270,14 @@ def shade_folds(furs, everything, reach=0.8, strength=1.0, soft=FROST, deep=GLAC
             cols[v.index].color = (c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], 1)
 
 
+def part(parts, name, at):
+    """One named, separately moving piece whose origin sits on its joint."""
+    o = join(parts, name)
+    o.data.transform(Matrix.Translation(-Vector(at)))
+    o.location = at
+    return o
+
+
 def export(objs, name):
     bpy.ops.object.select_all(action="DESELECT")
     for o in objs:
@@ -334,7 +342,7 @@ for row, (z, w) in enumerate(((0.25, 0.68), (0.42, 0.89), (0.86, 1.0), (1.36, 1.
     for k in range(12):
         a = (k + 0.5 * (row % 2)) / 12 * math.tau
         egg.append((math.sin(a) * w * 1.62, math.cos(a) * w * 1.46, z + 0.05 * math.sin(k * 2.4 + row)))
-coat = [tinted(flat(hull(egg)), MILK)]
+trunk = [tinted(flat(hull(egg)), MILK)]
 
 # Wide head: a dome, a wedge that ends in the cheek points, and a short snout.
 head = facet([
@@ -342,21 +350,22 @@ head = facet([
     hull(both([(1.68, 0.28, 2.68), (1.36, 0.45, 2.3), (0.85, 0.95, 2.06), (1.3, 0.5, 3.05), (1.1, 0.95, 2.9), (0.95, 1.22, 2.5), (0.62, 1.52, 2.42), (0.55, 1.42, 2.1), (0.8, -0.5, 2.5), (1.2, -0.1, 2.75), (0, 1.5, 1.9), (0, -0.4, 2.2)])),
     hull(both([(0.15, 2.04, 2.74), (0.17, 1.95, 2.4), (0.4, 1.35, 2.93), (0.62, 1.25, 2.6), (0.55, 1.4, 2.2), (0.2, 1.72, 2.04), (0, 1.74, 2.0)])),
 ], 900, smooth=7, soft_above=1.95)
-coat.append(head)
+skull = [head]
+feet = {}
 
 hollows = []
 for s in (-1, 1):
-    for y in (0.68, -0.64):  # stubby feet
+    for y, end in ((0.68, "F"), (-0.64, "B")):  # stubby feet
         rings = [[Vector((s * 0.68 + math.copysign(min(abs(math.cos(a)) * 1.25, 1), math.cos(a)) * w, y + math.copysign(min(abs(math.sin(a)) * 1.25, 1), math.sin(a)) * w, z))
                   for a in ((k + 0.5) / 8 * math.tau for k in range(8))] for z, w in ((0, 0.265), (0.07, 0.32), (0.5, 0.325))]
-        coat.append(tinted(loft(rings, smooth=False), MILK))
+        feet[f"Foot{end}{'R' if s > 0 else 'L'}"] = tinted(loft(rings, smooth=False), MILK), (s * 0.68, y, 0.42)
 
     # Ears: a white cup with a blue hollow.
     rim = [Vector((s * x, y, z)) for x, y, z in ((0.34, 0.8, 3.66), (0.6, 0.74, 3.86), (0.86, 0.65, 4.01), (1.1, 0.56, 4.09), (1.33, 0.47, 4.11), (1.42, 0.42, 3.78), (1.43, 0.38, 3.45), (1.28, 0.36, 2.95), (0.8, 0.6, 3.05))]
     mid = sum(rim, Vector()) / len(rim)
     lip = [mid + (p - mid) * 0.69 for p in rim]
     back = [[mid + (p - mid) * k + Vector((0, -d, -0.35 * d)) for p in rim] for k, d in ((0.01, 0.76), (0.25, 0.74), (0.5, 0.62), (0.8, 0.34))]
-    coat.append(tinted(shell(back + [rim, lip]), MILK))
+    skull.append(tinted(shell(back + [rim, lip]), MILK))
     n = len(lip)
     hollow = mesh([p + Vector((0, 0.004, 0)) for p in lip] + [mid + Vector((s * -0.05, -0.3, -0.1))], [(i, (i + 1) % n, n) for i in range(n)], smooth=False)
     if sum((f.normal.y for f in hollow.data.polygons)) < 0:
@@ -402,8 +411,8 @@ def scarf(columns, size):
 
 SIDE = [(47, 1.55, 42, 2.26), (52, 1.94, 52, 2.32), (68, 1.64, 66, 2.38), (92, 1.42, 84, 2.45), (99, 1.75, 92, 2.52), (102, 2.2, 100, 2.6), (113, 1.95, 110, 2.68),
         (126, 1.88, 120, 2.72), (130, 2.36, 130, 2.76), (142, 2.18, 142, 2.78), (158, 2.08, 155, 2.8), (163, 2.35, 166, 2.8), (180, 2.2, 180, 2.8)]
-coat += scarf([(-11, 0.69, -12, 0.72), (-7, 0.88, -20, 1.05), (3, 1.2, -18, 1.45), (14, 1.66, -10, 1.74), (28, 1.4, 6, 2.0), (42, 1.28, 28, 2.17)] + SIDE, 1.03)
-coat += scarf([(-a, z, -b, h) for a, z, b, h in [(-10, 1.62, -10, 1.95), (10, 1.55, 10, 1.98), (27, 1.42, 20, 2.08), (42, 1.28, 32, 2.2)] + SIDE], 0.96)
+trunk += scarf([(-11, 0.69, -12, 0.72), (-7, 0.88, -20, 1.05), (3, 1.2, -18, 1.45), (14, 1.66, -10, 1.74), (28, 1.4, 6, 2.0), (42, 1.28, 28, 2.17)] + SIDE, 1.03)
+trunk += scarf([(-a, z, -b, h) for a, z, b, h in [(-10, 1.62, -10, 1.95), (10, 1.55, 10, 1.98), (27, 1.42, 20, 2.08), (42, 1.28, 32, 2.2)] + SIDE], 0.96)
 
 # Tail: one round puff, split by a zigzag into a blue base and a white tip.
 axis = Vector((0, -0.72, 0.69)).normalized()
@@ -421,8 +430,8 @@ def puff(lat, k, skew=0.0):
 zigzag = [puff(104 if k % 2 else 78, k, 0.45 if k % 2 else -0.05) for k in range(16)]
 
 
-coat.append(tinted(shell([[puff(lat, k) for k in range(16)] for lat in (178, 150, 125)] + [zigzag]), lin((158, 194, 250))))
-coat.append(tinted(shell([zigzag] + [[puff(lat, k) for k in range(16)] for lat in (56, 30, 0.5)]), MILK))
+brush = [tinted(shell([[puff(lat, k) for k in range(16)] for lat in (178, 150, 125)] + [zigzag]), lin((158, 194, 250)))]
+brush.append(tinted(shell([zigzag] + [[puff(lat, k) for k in range(16)] for lat in (56, 30, 0.5)]), MILK))
 
 extras = hollows
 for s in (-1, 1):
@@ -433,9 +442,16 @@ extras.append(tinted(flat(hull([(-0.135, 2.02, 2.74), (0.135, 2.02, 2.74), (0, 2
 smile = [Vector((x, 0.085 * (x / 0.2) ** 2)) for x in (i / 6 * 0.2 for i in range(-6, 7))]
 extras.append(stroke(head, (0, 1.95, 2.385), (0, 1, 0), smile, 0.024, NIGHT))
 
+coat = trunk + skull + brush + [o for o, _ in feet.values()]
 shade_folds(coat, coat, strength=0.4, soft=LILAC, deep=SHADE)
-fox = join(coat + extras, "Fox")
-export([fox], "Fox")
+# A neck inside the scarf. Only seen when the head dips.
+neck = tinted(flat(loft([[Vector((math.sin(a) * w * 1.1, math.cos(a) * w * 0.85 - 0.35, z)) for a in (k / 10 * math.tau for k in range(10))]
+                               for z, w in ((2.0, 1.0), (2.35, 0.95), (2.55, 0.72), (2.68, 0.3))], smooth=False)), MILK)
+fox = [part(trunk + [neck], "Body", (0, 0, 0.9)), part(skull + extras, "Head", (0, 0.15, 2.15)), part(brush, "Tail", (0, -1.15, 1.5))]
+fox += [part([o], name, at) for name, (o, at) in feet.items()]
+export(fox, "Fox")
+for o in fox:
+    o.name = "Fox" + o.name  # frees the plain names for the owl
 
 # ---- Snow Owl, a round fledgling. Origin at the middle of the body, faces +Y. ----
 def feather(base, tip, width, face, colours, curl=0.0, thick=0.06):
@@ -516,6 +532,7 @@ coat.append(face)
 
 extras = []
 SLATE = lin((70, 65, 100))
+feet = []
 for s in (-1, 1):
     eye = lambda *a, **k: extras.append(drape(face, (s * 0.38, 0.9, 0.74), (s * 0.2, 1, 0.02), *a, flip=s, **k))
     eye(scaled(DISC, 0.23), INK, 0.006, bulge=0.012)
@@ -533,7 +550,11 @@ for s in (-1, 1):
         toes.lock((s * 0.4 + x * 0.12, 0.26, -1.42), (x * 0.35, 1, -0.05), 0.32, 0.085, (0, 0, -0.45), 1)
     toes = join(toes.parts, "toes")
     paint(toes, lambda p, n: SLATE)
-    extras.append(toes)
+    # A bit of fluff goes along with the toes, so a lifted foot never looks loose.
+    fluff = loft([[Vector((s * 0.4 + math.cos(a) * w, 0.14 + math.sin(a) * w, z)) for a in (k / 10 * math.tau for k in range(10))]
+                  for z, w in ((-1.47, 0.09), (-1.41, 0.18), (-1.28, 0.23), (-1.1, 0.2), (-0.98, 0.1))])
+    paint(fluff, lambda p, n: mix(SNOW, FROST, 0.5))
+    feet.append(part([toes, fluff], "FootR" if s > 0 else "FootL", (s * 0.4, 0.12, -1.15)))
 
 rings = []  # small hooked beak
 for q in spline(((0, 0.88, 0.68, 0.08), (0, 1.03, 0.62, 0.125), (0, 1.15, 0.5, 0.085), (0, 1.13, 0.36, 0.012)), 8):
@@ -579,15 +600,18 @@ for s, name in ((1, "WingR"), (-1, "WingL")):
             y = -0.05 + 0.18 * f + side_ * 0.06
             w.append(feather(q + Vector((0, y, 0)), q + Vector((s * math.cos(a) * ln, y - 0.05, math.sin(a) * ln)), 0.4, (0, 1, 0), COVERT, curl=0.03))
     shade_folds(w, w, reach=0.5, strength=0.7)
-    wings.append(join(w, name))
+    wings.append(part(w, name, (s * 0.8, -0.1, 0.28)))
 shade_folds(coat, coat)
 body = join(coat + extras, "Body")
-export([body] + wings, "Owl")
+owl = [body] + wings + feet
+export(owl, "Owl")
 
 if len(sys.argv) > 2:
     scene = bpy.context.scene
-    fox.location, fox.rotation_euler = (-3.1, 0, 0), (0, 0, math.radians(-48))
-    for o in [body] + wings:
+    turn = Matrix.Translation((-3.1, 0, 0)) @ Matrix.Rotation(math.radians(-48), 4, "Z")
+    for o in fox:
+        o.matrix_world = turn @ o.matrix_world
+    for o in owl:
         o.location = o.location + Vector((2.9, 0, 2.2))
     bpy.ops.mesh.primitive_plane_add(size=60)
     paint(bpy.context.object, lambda p, n: (0.12, 0.2, 0.38))

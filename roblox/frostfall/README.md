@@ -13,6 +13,7 @@ Saving needs a published game with Studio API access enabled; without it the gam
 ## Optional: models and sound
 - Models: Studio, Import 3D, `assets/models/Fox.fbx` and `Owl.fbx`. Put each result as a Model named
   `Fox` or `Owl` inside a Folder `ReplicatedStorage.Models`. Without them, simple built-in shapes are used.
+  Keep the part names (Body, Head, Tail, WingL, FootFL and so on): `src/world/CritterAnim.luau` animates them by name.
 - Sound: upload the files in `assets/audio` and paste the ids into `src/world/AssetIds.luau`
   (or the AssetIds script in Studio). Without them there is no music.
 
