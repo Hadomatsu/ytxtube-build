@@ -9,6 +9,8 @@ local AUTOSAVE = 90
 local LOAD_TIMEOUT = 10
 local READY_GAP = 0.5
 local RESTART_GAP = 2
+local CLICK_JITTER = 0.08 -- a click may arrive this early; it does not shorten the next cooldown
+local CLICK_RANGE_SLACK = 6 -- studs the character may have moved while the click travelled
 local WALL_MARGIN = 12 -- studs between the field and the invisible walls
 local TOP_SPEED_SLACK = 2.5 -- a character moving faster than this times its speed freezes nothing
 
@@ -25,8 +27,9 @@ local Snapshot = remote("Snapshot")
 local Ready = remote("Ready")
 local Froze = remote("Froze")
 local Stats = remote("Stats")
-local Offer = remote("Offer")
-local Pick = remote("Pick")
+local Click = remote("Click")
+local ClickFx = remote("ClickFx")
+local Buy = remote("Buy")
 local Levels = remote("Levels")
 local Biome = remote("Biome")
 local Nova = remote("Nova")
@@ -77,7 +80,7 @@ local function buildFloor()
 end
 buildFloor()
 
-type Session = { lastReady: number, novaReady: number, lastPosition: Vector3? }
+type Session = { lastReady: number, clickReady: number, novaReady: number, lastPosition: Vector3? }
 local sessions: { [Player]: Session } = {}
 local waiting: { [Player]: boolean } = {} -- asked for a Snapshot before the save was loaded
 local loaded = false
@@ -88,7 +91,7 @@ local saving = false
 local lastRestart = 0
 
 local function stats()
-	Stats:FireAllClients(math.floor(Winter.flakes), Winter.percent(), Winter.nextCost())
+	Stats:FireAllClients(math.floor(Winter.flakes), Winter.percent())
 end
 
 local function sendSnapshot(player: Player)
@@ -98,8 +101,6 @@ local function sendSnapshot(player: Player)
 		flakes = math.floor(Winter.flakes),
 		percent = Winter.percent(),
 		levels = Winter.levels,
-		offer = Winter.offer,
-		nextCost = Winter.nextCost(),
 		finished = Winter.finished,
 	})
 end
@@ -129,9 +130,6 @@ local function flush()
 	end
 	if events.stats then
 		stats()
-	end
-	if events.offer and Winter.offer then
-		Offer:FireAllClients(Winter.offer)
 	end
 	if events.finished then
 		Finished:FireAllClients(math.floor(Winter.seconds))
@@ -203,7 +201,7 @@ local function onPlayer(player: Player)
 	if sessions[player] then
 		return
 	end
-	sessions[player] = { lastReady = -math.huge, novaReady = 0, lastPosition = nil }
+	sessions[player] = { lastReady = -math.huge, clickReady = 0, novaReady = 0, lastPosition = nil }
 	player.CharacterAdded:Connect(function(character)
 		onCharacter(player, character)
 	end)
@@ -246,8 +244,32 @@ Ready.OnServerEvent:Connect(function(player)
 	end
 end)
 
-Pick.OnServerEvent:Connect(function(_player, id: unknown)
-	if loaded and type(id) == "string" and Winter.pick(id) then
+Click.OnServerEvent:Connect(function(player, point: unknown)
+	local session = sessions[player]
+	local now = os.clock()
+	if not loaded or not session or now < session.clickReady - CLICK_JITTER or typeof(point) ~= "Vector3" then
+		return
+	end
+	local target = Vector3.new(point.X, 0, point.Z)
+	local root = rootOf(player)
+	if not root then
+		return
+	end
+	local distance = (target - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
+	if not (distance <= Config.CLICK_RANGE + CLICK_RANGE_SLACK) then -- written so that NaN fails too
+		return
+	end
+	local radius = Winter.click(target)
+	if radius then
+		local cooldown = Winter.clickCooldown()
+		session.clickReady = math.max(now, session.clickReady) + cooldown
+		ClickFx:FireClient(player, target, radius, cooldown)
+		flush()
+	end
+end)
+
+Buy.OnServerEvent:Connect(function(_player, id: unknown)
+	if loaded and type(id) == "string" and Winter.buy(id) then
 		flush()
 	end
 end)

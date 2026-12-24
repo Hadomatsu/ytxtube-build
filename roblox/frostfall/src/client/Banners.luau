@@ -180,9 +180,9 @@ function Banners.new(playerGui, onRestart, onVisibility)
 		hintToken += 1
 		local mine = hintToken
 		hintText.Text = if Theme.isTouch()
-			then "Walk through the meadow to freeze it. Collect snowflakes and tap a card to grow stronger."
-			elseif Theme.usingGamepad() then "Walk through the meadow to freeze it. Collect snowflakes and choose cards. X releases Cold Snap."
-			else "Walk with WASD to freeze the meadow. Pick cards with 1, 2, 3 or a click. Q releases Cold Snap."
+			then "Tap to freeze the flowers you aim at, hold to keep going. Then spend flakes under Upgrades."
+			elseif Theme.usingGamepad() then "Aim at the flowers and pull RT to freeze them. Press Y to open the upgrade tree."
+			else "Click the flowers to freeze them, hold to keep going. Press Tab to open the upgrade tree."
 		hint.Visible = true
 		task.delay(12, function()
 			if hintToken == mine then

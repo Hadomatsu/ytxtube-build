@@ -52,19 +52,32 @@ Config.Biomes = {
 		ground = Color3.fromRGB(52, 32, 28), height = 3.6 },
 }
 
--- Upgrade cards. A pick is offered each time flakes reach the next cost; 3 random non-maxed cards.
-Config.Cards = {
-	{ id = "reach", name = "Long Winter", text = "Your frost reaches further", icon = "◎", max = 8 },
-	{ id = "stride", name = "North Wind", text = "You walk faster", icon = "≋", max = 6 },
-	{ id = "value", name = "Sharp Crystals", text = "Each plant gives more flakes", icon = "❄", max = 8 },
-	{ id = "fox", name = "Rime Fox", text = "A fox runs and freezes for you", icon = "🦊", max = 5 },
-	{ id = "owl", name = "Snow Owl", text = "An owl drops frost from above", icon = "🦉", max = 4 },
-	{ id = "nova", name = "Cold Snap", text = "Press Q for a burst of frost", icon = "✸", max = 5 },
-	{ id = "creep", name = "Creeping Ice", text = "Frozen plants spread the frost", icon = "✶", max = 5 },
+-- Upgrade TREE, bought with flakes (flakes are spent). Play starts with clicking; "trail" later
+-- unlocks freezing by walking. A node is buyable once `needs` reaches `needsLevel`.
+-- `col`/`row` place it in the tree UI (col -2..2, row 0 at the top).
+Config.Nodes = {
+	{ id = "touch", name = "Frost Touch", text = "Your click freezes a bigger patch", icon = "❄", max = 6, cost = 10, growth = 3.6, col = 0, row = 0 },
+	{ id = "quick", name = "Quick Breath", text = "Click again sooner", icon = "≋", max = 5, cost = 30, growth = 4, needs = "touch", needsLevel = 1, col = -1, row = 1 },
+	{ id = "value", name = "Sharp Crystals", text = "Each plant gives more flakes", icon = "◆", max = 8, cost = 50, growth = 3.6, needs = "touch", needsLevel = 1, col = 1, row = 1 },
+	{ id = "trail", name = "Frozen Footsteps", text = "Plants freeze as you walk over them", icon = "✶", max = 6, cost = 2000, growth = 2.9, needs = "touch", needsLevel = 3, col = 0, row = 2 },
+	{ id = "fox", name = "Rime Fox", text = "A fox runs and freezes for you", icon = "🦊", max = 5, cost = 350, growth = 5, needs = "quick", needsLevel = 2, col = -2, row = 2 },
+	{ id = "creep", name = "Creeping Ice", text = "Frozen plants spread the frost", icon = "✺", max = 5, cost = 600, growth = 4.6, needs = "value", needsLevel = 3, col = 2, row = 2 },
+	{ id = "stride", name = "North Wind", text = "You walk faster", icon = "➤", max = 6, cost = 700, growth = 3.7, needs = "trail", needsLevel = 1, col = -1, row = 3 },
+	{ id = "nova", name = "Cold Snap", text = "Press Q for a burst of frost", icon = "✸", max = 5, cost = 1800, growth = 4.4, needs = "trail", needsLevel = 2, col = 1, row = 3 },
+	{ id = "owl", name = "Snow Owl", text = "An owl drops frost from above", icon = "🦉", max = 4, cost = 1500, growth = 6.5, needs = "fox", needsLevel = 2, col = -2, row = 3 },
 }
 
-Config.BASE_RADIUS = 5
-Config.RADIUS_PER_LEVEL = 1.6
+Config.CLICK_RADIUS = 3.5
+Config.CLICK_RADIUS_PER_LEVEL = 1.3
+Config.CLICK_COOLDOWN = 1.1
+Config.CLICK_COOLDOWN_PER_LEVEL = 0.15 -- subtracted per level of "quick"
+Config.CLICK_RANGE = 45 -- studs from the player
+
+-- Walking aura radius; 0 until "trail" is bought.
+function Config.trailRadius(level: number): number
+	return if level <= 0 then 0 else 4 + (level - 1) * 1.6
+end
+
 Config.BASE_WALKSPEED = 16
 Config.SPEED_PER_LEVEL = 2.5
 Config.VALUE_PER_LEVEL = 0.5 -- multiplier added per level
@@ -72,22 +85,22 @@ Config.NOVA_COOLDOWN = 8
 Config.NOVA_RADIUS = 14
 Config.NOVA_RADIUS_PER_LEVEL = 4
 
-function Config.cardCost(picksSoFar: number): number
-	return math.floor(25 * 1.32 ^ picksSoFar + 10 * picksSoFar)
+function Config.nodeCost(node, level: number): number -- price of going from level to level+1
+	return math.floor(node.cost * node.growth ^ level + 0.5)
 end
 
 --[[
 NETWORK. Server creates folder ReplicatedStorage.Remotes with RemoteEvents:
   Snapshot (server -> client, on request): { biome: number, frozen: {number}, flakes: number,
-      percent: number (0..1 of current biome), levels: {[cardId]: number}, offer: {cardId}?,
-      nextCost: number, finished: boolean }
+      percent: number (0..1 of current biome), levels: {[nodeId]: number}, finished: boolean }
   Ready     (client -> server, no args): client asks for a Snapshot. Client fires it once its
       listeners are connected, and may repeat until a Snapshot arrives.
-  Froze     (server -> all): indices: {number}, source: "player"|"fox"|"owl"|"nova"|"creep"
-  Stats     (server -> all): flakes, percent, nextCost
-  Offer     (server -> all): {cardId, cardId, cardId}  (1..3 entries)
-  Pick      (client -> server): cardId
-  Levels    (server -> all): {[cardId]: number}
+  Froze     (server -> all): indices: {number}, source: "click"|"player"|"fox"|"owl"|"nova"|"creep"
+  Stats     (server -> all): flakes, percent   (positional)
+  Click     (client -> server): point: Vector3 on the ground the player is aiming at
+  ClickFx   (server -> clicking player): point: Vector3, radius: number, cooldown: number
+  Buy       (client -> server): nodeId
+  Levels    (server -> all): {[nodeId]: number}
   Biome     (server -> all): biomeIndex  (field resets, all plants alive)
   Nova      (client -> server, no args)
   NovaFx    (server -> all): position: Vector3, radius: number, cooldown: number
@@ -125,6 +138,8 @@ local AUTOSAVE = 90
 local LOAD_TIMEOUT = 10
 local READY_GAP = 0.5
 local RESTART_GAP = 2
+local CLICK_JITTER = 0.08 -- a click may arrive this early; it does not shorten the next cooldown
+local CLICK_RANGE_SLACK = 6 -- studs the character may have moved while the click travelled
 local WALL_MARGIN = 12 -- studs between the field and the invisible walls
 local TOP_SPEED_SLACK = 2.5 -- a character moving faster than this times its speed freezes nothing
 
@@ -141,8 +156,9 @@ local Snapshot = remote("Snapshot")
 local Ready = remote("Ready")
 local Froze = remote("Froze")
 local Stats = remote("Stats")
-local Offer = remote("Offer")
-local Pick = remote("Pick")
+local Click = remote("Click")
+local ClickFx = remote("ClickFx")
+local Buy = remote("Buy")
 local Levels = remote("Levels")
 local Biome = remote("Biome")
 local Nova = remote("Nova")
@@ -193,7 +209,7 @@ local function buildFloor()
 end
 buildFloor()
 
-type Session = { lastReady: number, novaReady: number, lastPosition: Vector3? }
+type Session = { lastReady: number, clickReady: number, novaReady: number, lastPosition: Vector3? }
 local sessions: { [Player]: Session } = {}
 local waiting: { [Player]: boolean } = {} -- asked for a Snapshot before the save was loaded
 local loaded = false
@@ -204,7 +220,7 @@ local saving = false
 local lastRestart = 0
 
 local function stats()
-	Stats:FireAllClients(math.floor(Winter.flakes), Winter.percent(), Winter.nextCost())
+	Stats:FireAllClients(math.floor(Winter.flakes), Winter.percent())
 end
 
 local function sendSnapshot(player: Player)
@@ -214,8 +230,6 @@ local function sendSnapshot(player: Player)
 		flakes = math.floor(Winter.flakes),
 		percent = Winter.percent(),
 		levels = Winter.levels,
-		offer = Winter.offer,
-		nextCost = Winter.nextCost(),
 		finished = Winter.finished,
 	})
 end
@@ -245,9 +259,6 @@ local function flush()
 	end
 	if events.stats then
 		stats()
-	end
-	if events.offer and Winter.offer then
-		Offer:FireAllClients(Winter.offer)
 	end
 	if events.finished then
 		Finished:FireAllClients(math.floor(Winter.seconds))
@@ -319,7 +330,7 @@ local function onPlayer(player: Player)
 	if sessions[player] then
 		return
 	end
-	sessions[player] = { lastReady = -math.huge, novaReady = 0, lastPosition = nil }
+	sessions[player] = { lastReady = -math.huge, clickReady = 0, novaReady = 0, lastPosition = nil }
 	player.CharacterAdded:Connect(function(character)
 		onCharacter(player, character)
 	end)
@@ -362,8 +373,32 @@ Ready.OnServerEvent:Connect(function(player)
 	end
 end)
 
-Pick.OnServerEvent:Connect(function(_player, id: unknown)
-	if loaded and type(id) == "string" and Winter.pick(id) then
+Click.OnServerEvent:Connect(function(player, point: unknown)
+	local session = sessions[player]
+	local now = os.clock()
+	if not loaded or not session or now < session.clickReady - CLICK_JITTER or typeof(point) ~= "Vector3" then
+		return
+	end
+	local target = Vector3.new(point.X, 0, point.Z)
+	local root = rootOf(player)
+	if not root then
+		return
+	end
+	local distance = (target - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
+	if not (distance <= Config.CLICK_RANGE + CLICK_RANGE_SLACK) then -- written so that NaN fails too
+		return
+	end
+	local radius = Winter.click(target)
+	if radius then
+		local cooldown = Winter.clickCooldown()
+		session.clickReady = math.max(now, session.clickReady) + cooldown
+		ClickFx:FireClient(player, target, radius, cooldown)
+		flush()
+	end
+end)
+
+Buy.OnServerEvent:Connect(function(_player, id: unknown)
+	if loaded and type(id) == "string" and Winter.buy(id) then
 		flush()
 	end
 end)
@@ -557,18 +592,25 @@ return Save
 -- reaches its toughness. Plants under your feet chill fastest, plants at the rim slowest.
 local Tuning = {}
 
--- Toughness per meadow: seconds a plant right next to an unupgraded player needs to freeze.
--- Both lists give a run of roughly 30 to 45 minutes. Few meadows have to be much tougher for that.
-local FEW_MEADOWS = { 0.33, 6.5, 14 }
-local MANY_MEADOWS = { 0.33, 2.1, 3.7, 5.3, 7, 8.6 } -- tuned for six
-function Tuning.toughness(biome: number, meadows: number): number
-	local list = if meadows <= 4 then FEW_MEADOWS else MANY_MEADOWS
-	return list[math.min(biome, #list)]
+-- Toughness per meadow: seconds a plant right next to a level 1 trail walker needs to freeze.
+Tuning.Toughness = { 0.33, 5, 10, 17, 26, 37 }
+function Tuning.toughness(biome: number): number
+	return Tuning.Toughness[math.min(biome, #Tuning.Toughness)]
 end
 Tuning.TOUGHNESS_VARIATION = 0.3 -- each plant is up to this share tougher or weaker (uneven frost edge)
 Tuning.COOP_TOUGHNESS = 0.8 -- extra toughness per additional player, from the second meadow on
 
 Tuning.RIM_POWER = 0.2 -- chill at the edge of a radius, relative to its centre
+
+Tuning.CLICK_DOSE = 2.2 -- enough to freeze the whole patch in the first meadow
+Tuning.CLICK_DOSE_PER_LEVEL = 0.3
+
+Tuning.TRAIL_SURE = 1.5 -- plants this close to a walker freeze at once, in every meadow
+Tuning.TRAIL_POWER = 1 -- chill per second
+Tuning.TRAIL_POWER_PER_LEVEL = 0.4
+
+-- Share (as a power, 0 to 1) of the later meadows' extra toughness that fox, owl and burst make up for.
+Tuning.HELPER_KEEPS_UP = 0.4
 
 Tuning.FOX_SPEED = 13
 Tuning.FOX_RADIUS = 4
@@ -580,8 +622,8 @@ Tuning.OWL_INTERVAL = 6 -- shortest time between two drops of one owl
 Tuning.OWL_RADIUS = 7
 Tuning.OWL_DOSE = 2.2
 
-Tuning.NOVA_DOSE = 1.5
-Tuning.NOVA_DOSE_PER_LEVEL = 0.35
+Tuning.NOVA_DOSE = 1
+Tuning.NOVA_DOSE_PER_LEVEL = 0.2
 
 Tuning.CREEP_PER_LEVEL = 0.35 -- plants per second and level, on a 64 x 64 field
 
@@ -595,33 +637,33 @@ return Tuning
         <Properties>
           <string name="Name">Winter</string>
           <string name="Source"><![CDATA[--!strict
--- The game itself, free of players, remotes and services: field, flakes, cards, helpers, meadows.
+-- The game itself, free of players, remotes and services: field, flakes, upgrade tree, helpers, meadows.
 -- Main.server.luau feeds it player positions and sends out the events it collects.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Tuning = require(script.Parent.Tuning)
 
-export type Source = "player" | "fox" | "owl" | "nova" | "creep"
+export type Source = "click" | "player" | "fox" | "owl" | "nova" | "creep"
 type Fox = { position: Vector3, target: number? }
 type Owl = { position: Vector3, target: number?, wait: number }
 
 local GRID = Config.GRID
 local COUNT = GRID * GRID
+local SAVE_VERSION = 2
 local NEIGHBOURS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 
 local random = Random.new()
-local cards: { [string]: { max: number } } = {}
-for _, card in Config.Cards do
-	cards[card.id] = card
+type Node = { id: string, max: number, cost: number, growth: number, needs: string?, needsLevel: number? }
+local nodes: { [string]: Node } = {}
+for _, node in Config.Nodes do
+	nodes[node.id] = node :: any
 end
 
 local Winter = {}
 
 Winter.biome = 1
 Winter.flakes = 0
-Winter.picks = 0
 Winter.levels = {} :: { [string]: number }
-Winter.offer = nil :: { string }?
 Winter.finished = false
 Winter.seconds = 0
 Winter.frozenCount = 0
@@ -631,13 +673,12 @@ Winter.pause = nil :: number? -- seconds left before the next meadow, while the 
 type Events = {
 	froze: { [Source]: { number } },
 	stats: boolean,
-	offer: boolean,
 	levels: boolean,
 	biome: boolean,
 	finished: boolean,
 }
 local function noEvents(): Events
-	return { froze = {}, stats = false, offer = false, levels = false, biome = false, finished = false }
+	return { froze = {}, stats = false, levels = false, biome = false, finished = false }
 end
 local events = noEvents()
 
@@ -675,6 +716,7 @@ local foxes: { Fox } = {}
 local owls: { Owl } = {}
 local creepBudget = 0
 local biomeToughness = 1
+local helperPower = 1 -- fox, owl and burst keep up with part of the toughness of later meadows
 
 local function level(id: string): number
 	return Winter.levels[id] or 0
@@ -716,7 +758,17 @@ local function freeze(index: number, source: Source)
 	events.stats = true
 end
 
-local function chillAround(position: Vector3, radius: number, amount: number, source: Source)
+-- Plants closer than `sure` freeze at once however tough they are.
+-- Returns how many froze, and the closest plant that is still blooming.
+local function chillAround(
+	position: Vector3,
+	radius: number,
+	amount: number,
+	source: Source,
+	sure: number?
+): (number, number?)
+	local count = 0
+	local nearest: number?, nearestDistance = nil, math.huge
 	local reach = math.ceil(radius / Config.CELL)
 	local cx, cz = Config.indexAt(position)
 	for z = math.max(cz - reach, 0), math.min(cz + reach, GRID - 1) do
@@ -731,13 +783,17 @@ local function chillAround(position: Vector3, radius: number, amount: number, so
 					local cold = buffer.readf32(chill, offset)
 						+ amount * (1 - (1 - Tuning.RIM_POWER) * distance / radius)
 					buffer.writef32(chill, offset, cold)
-					if cold >= biomeToughness * toughness[index] then
+					if cold >= biomeToughness * toughness[index] or (sure and distance <= sure) then
 						freeze(index, source)
+						count += 1
+					elseif distance < nearestDistance then
+						nearest, nearestDistance = index, distance
 					end
 				end
 			end
 		end
 	end
+	return count, nearest
 end
 
 local function resetField()
@@ -833,7 +889,7 @@ local function stepHelpers(dt: number)
 		end
 		if target then
 			fox.position = moveTowards(fox.position, Config.cellPosition(target), Tuning.FOX_SPEED * dt)
-			chillAround(fox.position, Tuning.FOX_RADIUS, Tuning.FOX_POWER * dt, "fox")
+			chillAround(fox.position, Tuning.FOX_RADIUS, Tuning.FOX_POWER * helperPower * dt, "fox")
 		end
 	end
 	for _, owl in owls do
@@ -847,7 +903,7 @@ local function stepHelpers(dt: number)
 			local above = Config.cellPosition(target) + Vector3.new(0, Tuning.OWL_HEIGHT, 0)
 			owl.position = moveTowards(owl.position, above, Tuning.OWL_SPEED * dt)
 			if owl.wait <= 0 and (owl.position - above).Magnitude < 0.1 then
-				chillAround(owl.position, Tuning.OWL_RADIUS, Tuning.OWL_DOSE, "owl")
+				chillAround(owl.position, Tuning.OWL_RADIUS, Tuning.OWL_DOSE * helperPower, "owl")
 				owl.wait = Tuning.OWL_INTERVAL
 				owl.target = nil
 			end
@@ -867,24 +923,6 @@ local function stepCreep(dt: number)
 	end
 end
 
-local function offerIfAffordable()
-	if Winter.offer or Winter.finished or Winter.flakes < Config.cardCost(Winter.picks) then
-		return
-	end
-	local pool = {}
-	for _, card in Config.Cards do
-		if level(card.id) < card.max then
-			table.insert(pool, card.id)
-		end
-	end
-	if #pool == 0 then
-		return
-	end
-	random:Shuffle(pool)
-	Winter.offer = { pool[1], pool[2], pool[3] }
-	events.offer = true
-end
-
 local function checkGoal()
 	if Winter.pause or Winter.frozenCount < Config.Biomes[Winter.biome].goal * COUNT then
 		return
@@ -900,7 +938,6 @@ local function advance()
 	Winter.pause = nil
 	if Winter.biome >= #Config.Biomes then
 		Winter.finished = true
-		Winter.offer = nil
 		events.finished = true
 		return
 	end
@@ -911,13 +948,10 @@ local function advance()
 end
 
 local function setToughness(players: number)
-	local base = Tuning.toughness(Winter.biome, #Config.Biomes)
+	local base = Tuning.toughness(Winter.biome)
+	helperPower = (base / Tuning.toughness(1)) ^ Tuning.HELPER_KEEPS_UP
 	local extra = if Winter.biome == 1 then 0 else math.max(players - 1, 0)
 	biomeToughness = base * (1 + Tuning.COOP_TOUGHNESS * extra)
-end
-
-function Winter.radius(): number
-	return Config.BASE_RADIUS + Config.RADIUS_PER_LEVEL * level("reach")
 end
 
 function Winter.walkSpeed(): number
@@ -926,10 +960,6 @@ end
 
 function Winter.percent(): number
 	return Winter.frozenCount / COUNT
-end
-
-function Winter.nextCost(): number
-	return Config.cardCost(Winter.picks)
 end
 
 -- positions: everyone able to freeze right now. players: how many share the field.
@@ -946,16 +976,20 @@ function Winter.step(dt: number, positions: { Vector3 }, players: number)
 			advance()
 		end
 	else
-		-- Walking faster must not mean freezing less, so the wind carries the same cold per stud.
-		local power = Winter.walkSpeed() / Config.BASE_WALKSPEED
-		for _, position in positions do
-			chillAround(position, Winter.radius(), power * dt, "player")
+		local trail = level("trail")
+		if trail > 0 then
+			-- Walking faster must not mean freezing less, so the wind carries the same cold per stud.
+			local power = Winter.walkSpeed()
+				/ Config.BASE_WALKSPEED
+				* (Tuning.TRAIL_POWER + Tuning.TRAIL_POWER_PER_LEVEL * (trail - 1))
+			for _, position in positions do
+				chillAround(position, Config.trailRadius(trail), power * dt, "player", Tuning.TRAIL_SURE)
+			end
 		end
 		stepHelpers(dt)
 		stepCreep(dt)
 		checkGoal()
 	end
-	offerIfAffordable()
 end
 
 -- Returns the burst radius, or nil when the burst is not possible now.
@@ -965,36 +999,58 @@ function Winter.nova(position: Vector3): number?
 		return nil
 	end
 	local radius = Config.NOVA_RADIUS + Config.NOVA_RADIUS_PER_LEVEL * (nova - 1)
-	chillAround(position, radius, Tuning.NOVA_DOSE + Tuning.NOVA_DOSE_PER_LEVEL * (nova - 1), "nova")
+	local dose = Tuning.NOVA_DOSE + Tuning.NOVA_DOSE_PER_LEVEL * (nova - 1)
+	chillAround(position, radius, dose * helperPower, "nova")
 	checkGoal()
-	offerIfAffordable()
 	return radius
 end
 
-function Winter.pick(id: string): boolean
-	local offer = Winter.offer
-	if Winter.finished or not offer or not table.find(offer, id) then
+-- Returns the patch radius, or nil when clicking does nothing now.
+function Winter.click(point: Vector3): number?
+	if Winter.finished or Winter.pause then
+		return nil
+	end
+	local touch = level("touch")
+	local radius = Config.CLICK_RADIUS + Config.CLICK_RADIUS_PER_LEVEL * touch
+	local dose = Tuning.CLICK_DOSE + Tuning.CLICK_DOSE_PER_LEVEL * touch
+	local count, nearest = chillAround(point, radius, dose, "click")
+	if count == 0 and nearest then
+		freeze(nearest, "click") -- a click on blooming plants always pays off
+	end
+	checkGoal()
+	return radius
+end
+
+function Winter.clickCooldown(): number
+	return Config.CLICK_COOLDOWN - Config.CLICK_COOLDOWN_PER_LEVEL * level("quick")
+end
+
+function Winter.buy(id: string): boolean
+	local node = nodes[id]
+	if not node or Winter.finished or level(id) >= node.max then
 		return false
 	end
-	Winter.flakes -= Config.cardCost(Winter.picks)
-	Winter.picks += 1
+	if node.needs and level(node.needs) < (node.needsLevel or 1) then
+		return false
+	end
+	local cost = Config.nodeCost(node, level(id))
+	if Winter.flakes < cost then
+		return false
+	end
+	Winter.flakes -= cost
 	Winter.levels[id] = level(id) + 1
-	Winter.offer = nil
 	events.levels = true
 	events.stats = true
-	offerIfAffordable()
 	return true
 end
 
 function Winter.reset()
 	Winter.biome = 1
 	Winter.flakes = 0
-	Winter.picks = 0
 	Winter.levels = {}
-	for _, card in Config.Cards do
-		Winter.levels[card.id] = 0
+	for _, node in Config.Nodes do
+		Winter.levels[node.id] = 0
 	end
-	Winter.offer = nil
 	Winter.finished = false
 	Winter.seconds = 0
 	Winter.pause = nil
@@ -1032,10 +1088,10 @@ function Winter.helperPositions(): ({ Vector3 }, { Vector3 })
 	return ground, air
 end
 
--- Plain data for the DataStore. A finished run saves nothing to resume.
+-- Plain data for the DataStore. Version 1 had cards instead of the tree, such a run starts over. A finished run saves nothing to resume.
 function Winter.serialize(): { [string]: any }
 	if Winter.finished then
-		return { version = 1, fresh = true }
+		return { version = SAVE_VERSION, fresh = true }
 	end
 	local bits = table.create(COUNT // 4 + 1)
 	for start = 0, COUNT - 1, 4 do
@@ -1048,7 +1104,7 @@ function Winter.serialize(): { [string]: any }
 		table.insert(bits, string.format("%x", digit))
 	end
 	return {
-		version = 1,
+		version = SAVE_VERSION,
 		biome = Winter.biome,
 		flakes = Winter.flakes,
 		levels = table.clone(Winter.levels),
@@ -1067,16 +1123,15 @@ end
 
 function Winter.restore(data: any)
 	Winter.reset()
-	if type(data) ~= "table" or data.version ~= 1 or data.fresh then
+	if type(data) ~= "table" or data.version ~= SAVE_VERSION or data.fresh then
 		return
 	end
 	Winter.biome = math.floor(saneNumber(data.biome, 1, #Config.Biomes))
 	Winter.flakes = saneNumber(data.flakes, 0, 1e12)
 	Winter.seconds = saneNumber(data.seconds, 0, 1e9)
 	if type(data.levels) == "table" then
-		for id, card in cards do
-			Winter.levels[id] = math.floor(saneNumber(data.levels[id], 0, card.max))
-			Winter.picks += Winter.levels[id]
+		for id, node in nodes do
+			Winter.levels[id] = math.floor(saneNumber(data.levels[id], 0, node.max))
 		end
 	end
 	if data.grid == GRID and type(data.frozen) == "string" then
@@ -1137,7 +1192,7 @@ function Abilities.new(playerGui, fireNova)
 	local row = Theme.frame({
 		AnchorPoint = if touch then Vector2.new(0.5, 0) else Vector2.new(1, 1),
 		Position = if touch then UDim2.new(0.58, 0, 0, 8) else UDim2.new(1, -16, 1, -16),
-		Size = UDim2.fromOffset(#Config.Cards * (SLOT + 8), SLOT + 8),
+		Size = UDim2.fromOffset(#Config.Nodes * (SLOT + 8), SLOT + 8),
 		Parent = screen,
 	})
 	Theme.autoScale(row)
@@ -1152,7 +1207,7 @@ function Abilities.new(playerGui, fireNova)
 
 	local levels = {}
 	local readyAt, cooldown = 0, Config.NOVA_COOLDOWN
-	local sentAt = 0
+	local sentAt = -math.huge
 	local shades = {} -- cooldown overlays: {frame, label}
 
 	local function tryNova()
@@ -1191,15 +1246,15 @@ function Abilities.new(playerGui, fireNova)
 	end
 
 	local slots = {}
-	for order, card in Config.Cards do
+	for order, node in Config.Nodes do
 		local slot = Theme.panel({
-			Name = card.id,
+			Name = node.id,
 			Size = UDim2.fromOffset(SLOT, SLOT),
-			LayoutOrder = if card.id == "nova" then 100 else order,
+			LayoutOrder = if node.id == "nova" then 100 else order,
 			Visible = false,
 		}, 14)
 		slot.Parent = row
-		Theme.label({ Size = UDim2.fromScale(1, 1), Text = card.icon, TextSize = 32, Font = Theme.titleFont, Parent = slot })
+		Theme.label({ Size = UDim2.fromScale(1, 1), Text = node.icon, TextSize = 32, Font = Theme.titleFont, Parent = slot })
 		local badge = Theme.label({
 			AnchorPoint = Vector2.new(1, 1),
 			Position = UDim2.new(1, -4, 1, -2),
@@ -1213,7 +1268,7 @@ function Abilities.new(playerGui, fireNova)
 			ZIndex = 5,
 			Parent = slot,
 		})
-		if card.id == "nova" then
+		if node.id == "nova" then
 			addShade(slot, 14)
 			Theme.label({
 				Position = UDim2.fromOffset(5, 2),
@@ -1228,7 +1283,7 @@ function Abilities.new(playerGui, fireNova)
 				Parent = slot,
 			})
 		end
-		slots[card.id] = { frame = slot, badge = badge, scale = Theme.make("UIScale", { Parent = slot }) }
+		slots[node.id] = { frame = slot, badge = badge, scale = Theme.make("UIScale", { Parent = slot }) }
 	end
 
 	local touchButton
@@ -1299,6 +1354,9 @@ function Abilities.new(playerGui, fireNova)
 	end
 
 	function api.startCooldown(seconds)
+		if os.clock() - sentAt > 3 then
+			return -- someone else's burst
+		end
 		cooldown = seconds
 		readyAt = os.clock() + seconds
 	end
@@ -1311,6 +1369,186 @@ return Abilities
           </Properties>
         </Item>
         <Item class="ModuleScript" referent="13">
+          <Properties>
+            <string name="Name">Aim</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- Click to freeze: crosshair aim on the ground, hold to repeat, ground ring and cooldown bar.
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Theme = require(script.Parent:WaitForChild("Theme"))
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local Aim = {}
+
+local HOLD_DELAY = 0.3 -- touch: a still finger this long starts repeating
+
+function Aim.new(playerGui, fireClick)
+	local player = Players.LocalPlayer
+	local levels = {}
+	local readyAt, cooldown = 0, Config.CLICK_COOLDOWN
+	local mouseHeld, padHeld = false, false
+	local touch = nil -- { input, start, position }
+
+	local ring = Theme.make("CylinderHandleAdornment", {
+		Adornee = workspace.Terrain,
+		Color3 = Theme.ice,
+		Transparency = 0.35,
+		Height = 0.05,
+		AlwaysOnTop = true,
+		ZIndex = 1,
+		Visible = false,
+		Parent = playerGui,
+	})
+
+	local screen = Theme.screen("FrostAim", 0, true, playerGui)
+	local barBack, barFill = nil, nil
+	barBack = Theme.frame({
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0.5, 12),
+		Size = UDim2.fromOffset(36, 5),
+		BackgroundColor3 = Theme.slate,
+		BackgroundTransparency = 0.3,
+		Visible = false,
+		Parent = screen,
+	})
+	Theme.corner(3, barBack)
+	barFill = Theme.frame({
+		Size = UDim2.fromScale(0, 1),
+		BackgroundColor3 = Theme.iceBright,
+		BackgroundTransparency = 0,
+		Parent = barBack,
+	})
+	Theme.corner(3, barFill)
+
+	-- Where the crosshair meets the ground, pulled in to CLICK_RANGE. nil when looking up.
+	local function aimPoint()
+		local camera = workspace.CurrentCamera
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not camera or not root then
+			return nil
+		end
+		local origin, look = camera.CFrame.Position, camera.CFrame.LookVector
+		if look.Y > -0.02 then
+			return nil
+		end
+		local hit = origin + look * (-origin.Y / look.Y)
+		local from = Vector3.new(root.Position.X, 0, root.Position.Z)
+		local offset = Vector3.new(hit.X, 0, hit.Z) - from
+		-- the server may measure from the character, which is above the ground
+		local reach = Config.CLICK_RANGE - 1
+		if offset.Magnitude > reach then
+			offset = offset.Unit * reach
+		end
+		return from + offset
+	end
+
+	local function tryClick()
+		if Theme.overlayOpen() or os.clock() < readyAt then
+			return
+		end
+		local point = aimPoint()
+		if not point then
+			return
+		end
+		readyAt = os.clock() + cooldown + 0.03
+		fireClick(point)
+	end
+
+	local function release()
+		mouseHeld, padHeld, touch = false, false, nil
+	end
+
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if Theme.overlayOpen() then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and not processed then
+			mouseHeld = true
+			tryClick()
+		elseif input.KeyCode == Enum.KeyCode.ButtonR2 then
+			padHeld = true
+			tryClick()
+		elseif input.UserInputType == Enum.UserInputType.Touch and not processed then
+			-- the left side of the screen belongs to the thumbstick
+			local camera = workspace.CurrentCamera
+			if camera and input.Position.X > camera.ViewportSize.X * 0.4 then
+				touch = { input = input, start = os.clock(), position = input.Position }
+			end
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if touch and input == touch.input and (input.Position - touch.position).Magnitude > 16 then
+			touch = nil -- it is a camera drag
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			mouseHeld = false
+		elseif input.KeyCode == Enum.KeyCode.ButtonR2 then
+			padHeld = false
+		elseif touch and input == touch.input then
+			touch = nil
+		end
+	end)
+
+	UserInputService.WindowFocusReleased:Connect(release)
+
+	UserInputService.TouchTapInWorld:Connect(function(_, processed)
+		if not processed then
+			tryClick()
+		end
+	end)
+
+	RunService.RenderStepped:Connect(function()
+		if Theme.overlayOpen() then
+			release()
+			ring.Visible = false
+			barBack.Visible = false
+			return
+		end
+		if mouseHeld or padHeld or (touch and os.clock() - touch.start >= HOLD_DELAY) then
+			tryClick()
+		end
+		local point = aimPoint()
+		local left = math.max(0, readyAt - os.clock())
+		ring.Visible = point ~= nil
+		if point then
+			local radius = Config.CLICK_RADIUS + (levels.touch or 0) * Config.CLICK_RADIUS_PER_LEVEL
+			ring.Radius = radius
+			ring.InnerRadius = math.max(0, radius - 0.22)
+			ring.CFrame = CFrame.new(point + Vector3.new(0, 0.2, 0)) * CFrame.Angles(math.pi / 2, 0, 0)
+			ring.Transparency = if left > 0 then 0.75 else 0.25
+		end
+		barBack.Visible = left > 0.02
+		barFill.Size = UDim2.fromScale(math.clamp(1 - left / math.max(cooldown, 0.05), 0, 1), 1)
+	end)
+
+	local api = {}
+
+	function api.setLevels(new)
+		levels = new
+		cooldown = math.max(0.1, Config.CLICK_COOLDOWN - (levels.quick or 0) * Config.CLICK_COOLDOWN_PER_LEVEL)
+	end
+
+	-- The server's own cooldown wins.
+	function api.confirm(serverCooldown)
+		cooldown = serverCooldown
+	end
+
+	return api
+end
+
+return Aim
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="14">
           <Properties>
             <string name="Name">Banners</string>
             <string name="Source"><![CDATA[--!nonstrict
@@ -1495,9 +1733,9 @@ function Banners.new(playerGui, onRestart, onVisibility)
 		hintToken += 1
 		local mine = hintToken
 		hintText.Text = if Theme.isTouch()
-			then "Walk through the meadow to freeze it. Collect snowflakes and tap a card to grow stronger."
-			elseif Theme.usingGamepad() then "Walk through the meadow to freeze it. Collect snowflakes and choose cards. X releases Cold Snap."
-			else "Walk with WASD to freeze the meadow. Pick cards with 1, 2, 3 or a click. Q releases Cold Snap."
+			then "Tap to freeze the flowers you aim at, hold to keep going. Then spend flakes under Upgrades."
+			elseif Theme.usingGamepad() then "Aim at the flowers and pull RT to freeze them. Press Y to open the upgrade tree."
+			else "Click the flowers to freeze them, hold to keep going. Press Tab to open the upgrade tree."
 		hint.Visible = true
 		task.delay(12, function()
 			if hintToken == mine then
@@ -1568,334 +1806,6 @@ return Banners
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="14">
-          <Properties>
-            <string name="Name">CardPicker</string>
-            <string name="Source"><![CDATA[--!nonstrict
--- Pick 1 of 3: tall carved ice tablets. Click, tap, keys 1/2/3 or gamepad.
-local UserInputService = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
-local TweenService = game:GetService("TweenService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local Theme = require(script.Parent:WaitForChild("Theme"))
-local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-
-local CardPicker = {}
-
-local W, H, GAP = 230, 340, 26
-local ARM_DELAY = 0.45 -- ignore input while the cards fly in
-
-local KEYS = {
-	[Enum.KeyCode.One] = 1, [Enum.KeyCode.Two] = 2, [Enum.KeyCode.Three] = 3,
-	[Enum.KeyCode.KeypadOne] = 1, [Enum.KeyCode.KeypadTwo] = 2, [Enum.KeyCode.KeypadThree] = 3,
-}
-
-local cardById = {}
-for _, card in Config.Cards do
-	cardById[card.id] = card
-end
-
-local function buildTablet(card, level, slot)
-	local holder = Theme.frame({ Size = UDim2.fromOffset(W, H) })
-
-	-- icicles hanging under the tablet
-	for i, length in { 18, 34, 14, 26, 42, 20, 30 } do
-		local icicle = Theme.frame({
-			Position = UDim2.fromOffset(i * 27, H - 8),
-			Size = UDim2.fromOffset(9, length),
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			BackgroundTransparency = 0,
-			Parent = holder,
-		})
-		Theme.corner(5, icicle)
-		Theme.make("UIGradient", {
-			Rotation = 90,
-			Color = ColorSequence.new(Theme.ice, Theme.iceBright),
-			Transparency = NumberSequence.new(0.15, 0.95),
-			Parent = icicle,
-		})
-	end
-
-	local button = Theme.make("TextButton", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Text = "",
-		AutoButtonColor = false,
-		Parent = holder,
-	})
-	Theme.corner(30, button)
-	local stone = Theme.fill(button, Color3.new(1, 1, 1), Color3.new(1, 1, 1), 30, 0, 105)
-	stone:FindFirstChildOfClass("UIGradient").Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(176, 228, 255)),
-		ColorSequenceKeypoint.new(0.25, Color3.fromRGB(78, 140, 200)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(28, 54, 96)),
-	})
-	local edge = Theme.stroke(Theme.iceBright, 3, 0.1, button)
-
-	-- carved inner face
-	local face = Theme.frame({
-		Position = UDim2.fromOffset(10, 10),
-		Size = UDim2.new(1, -20, 1, -20),
-		Parent = button,
-	})
-	Theme.corner(22, face)
-	Theme.fill(face, Color3.fromRGB(36, 66, 104), Theme.slate, 22, 0.12)
-	Theme.stroke(Color3.fromRGB(8, 20, 40), 3, 0.2, face)
-
-	local medal = Theme.frame({
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 24),
-		Size = UDim2.fromOffset(96, 96),
-		Parent = face,
-	})
-	Theme.corner(48, medal)
-	Theme.fill(medal, Color3.fromRGB(92, 160, 220), Color3.fromRGB(20, 40, 72), 48)
-	Theme.stroke(Theme.ice, 3, 0.15, medal)
-	Theme.label({
-		Size = UDim2.fromScale(1, 1),
-		Text = card.icon,
-		TextSize = 54,
-		Font = Theme.titleFont,
-		Parent = medal,
-	})
-
-	Theme.label({
-		Position = UDim2.fromOffset(8, 134),
-		Size = UDim2.new(1, -16, 0, 30),
-		Text = card.name,
-		TextSize = 24,
-		Font = Theme.titleFont,
-		Parent = face,
-	})
-	Theme.frame({
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 170),
-		Size = UDim2.new(0.6, 0, 0, 2),
-		BackgroundColor3 = Theme.ice,
-		BackgroundTransparency = 0.5,
-		Parent = face,
-	})
-	Theme.label({
-		Position = UDim2.fromOffset(16, 180),
-		Size = UDim2.new(1, -32, 0, 56),
-		Text = card.text,
-		TextSize = 17,
-		TextWrapped = true,
-		TextColor3 = Theme.muted,
-		Parent = face,
-	})
-
-	local pips = Theme.frame({ Position = UDim2.fromOffset(0, 248), Size = UDim2.new(1, 0, 0, 14), Parent = face })
-	Theme.make("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		HorizontalAlignment = Enum.HorizontalAlignment.Center,
-		VerticalAlignment = Enum.VerticalAlignment.Center,
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, 6),
-		Parent = pips,
-	})
-	for i = 1, card.max do
-		local pip = Theme.frame({
-			Size = UDim2.fromOffset(12, 12),
-			LayoutOrder = i,
-			BackgroundColor3 = if i <= level then Theme.iceBright elseif i == level + 1 then Theme.ice else Theme.slate,
-			BackgroundTransparency = 0,
-			Parent = pips,
-		})
-		Theme.corner(3, pip)
-		Theme.stroke(Theme.ice, 1, 0.3, pip)
-		if i == level + 1 then
-			-- the pip you would gain pulses
-			local pulse = TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
-			TweenService:Create(pip, pulse, { BackgroundTransparency = 0.7 }):Play()
-		end
-	end
-	Theme.label({
-		Position = UDim2.fromOffset(0, 266),
-		Size = UDim2.new(1, 0, 0, 16),
-		Text = if level == 0 then "New" else `Level {level} to {level + 1}`,
-		TextSize = 13,
-		TextColor3 = Theme.ice,
-		Parent = face,
-	})
-
-	local keyBadge
-	if not Theme.isTouch() then
-		keyBadge = Theme.label({
-			AnchorPoint = Vector2.new(0.5, 1),
-			Position = UDim2.new(0.5, 0, 1, -8),
-			Size = UDim2.fromOffset(30, 26),
-			Text = tostring(slot),
-			TextSize = 17,
-			Font = Theme.titleFont,
-			Parent = face,
-		})
-		Theme.corner(8, keyBadge)
-		Theme.stroke(Theme.ice, 1.5, 0.3, keyBadge)
-	end
-
-	return holder, button, edge
-end
-
--- onPick(cardId) is called once per offer.
-function CardPicker.new(playerGui, onPick, onVisibility)
-	local screen = Theme.screen("FrostPicker", 10, true, playerGui)
-	screen.Enabled = false
-	local backdrop = Theme.backdrop(screen)
-
-	local stage = Theme.frame({
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.52),
-		Size = UDim2.fromOffset(3 * W + 2 * GAP, H + 110),
-		Parent = screen,
-	})
-	local stageScale = Theme.make("UIScale", { Parent = stage })
-	Theme.onViewport(function(viewport)
-		stageScale.Scale = math.clamp(math.min((viewport.X - 40) / (3 * W + 2 * GAP), (viewport.Y - 30) / (H + 130)), 0.4, 1.3)
-	end)
-
-	local title = Theme.label({
-		Size = UDim2.new(1, 0, 0, 46),
-		Text = "Choose a gift of winter",
-		TextSize = 36,
-		Font = Theme.titleFont,
-		TextStrokeColor3 = Theme.iceDeep,
-		TextStrokeTransparency = 0.3,
-		Parent = stage,
-	})
-
-	local tablets = {}
-	local buttons = {}
-	local offered = nil -- list of card ids while open
-	local armedAt = 0
-	local generation = 0
-	local api = {}
-
-	local function clear()
-		for _, tablet in tablets do
-			tablet:Destroy()
-		end
-		table.clear(tablets)
-		table.clear(buttons)
-	end
-
-	local function setOpen(open)
-		Theme.setCursorFor("picker", open)
-		onVisibility(open)
-	end
-
-	function api.close(chosen)
-		if not offered then
-			return
-		end
-		offered = nil
-		generation += 1
-		local mine = generation
-		backdrop.Modal = false
-		GuiService.SelectedObject = nil
-		setOpen(false)
-		for i, tablet in tablets do
-			local y = if i == chosen then 20 else H + 500
-			Theme.tween(tablet, 0.3, { Position = UDim2.fromOffset(tablet.Position.X.Offset, y) }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
-		end
-		Theme.tween(backdrop, 0.25, { BackgroundTransparency = 1 })
-		task.delay(0.32, function()
-			if generation == mine then
-				screen.Enabled = false
-				clear()
-			end
-		end)
-	end
-
-	local function choose(slot)
-		if not offered or os.clock() < armedAt then
-			return
-		end
-		local id = offered[slot]
-		if id then
-			api.close(slot)
-			onPick(id)
-		end
-	end
-
-	function api.open(offer, levels)
-		local ids = {}
-		for i = 1, 3 do
-			if offer[i] and cardById[offer[i]] then
-				table.insert(ids, offer[i])
-			end
-		end
-		if #ids == 0 then
-			api.close()
-			return
-		end
-		if offered and table.concat(offered, ",") == table.concat(ids, ",") then
-			return
-		end
-		generation += 1
-		clear()
-		offered = ids
-		armedAt = os.clock() + ARM_DELAY
-		screen.Enabled = true
-		backdrop.Modal = true
-		backdrop.BackgroundTransparency = 1
-		title.TextTransparency = 1
-		Theme.tween(backdrop, 0.3, { BackgroundTransparency = 0.45 })
-		Theme.tween(title, 0.4, { TextTransparency = 0 })
-		setOpen(true)
-
-		local total = #ids * W + (#ids - 1) * GAP
-		local left = (3 * W + 2 * GAP - total) / 2
-		for i, id in ids do
-			local holder, button, edge = buildTablet(cardById[id], levels[id] or 0, i)
-			local x = left + (i - 1) * (W + GAP)
-			holder.Position = UDim2.fromOffset(x, H + 400)
-			holder.Parent = stage
-			local scale = Theme.make("UIScale", { Parent = holder })
-			Theme.tween(holder, 0.5, { Position = UDim2.fromOffset(x, 64) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, (i - 1) * 0.08)
-
-			local function highlight(on)
-				Theme.tween(scale, 0.15, { Scale = if on then 1.06 else 1 })
-				edge.Color = if on then Color3.new(1, 1, 1) else Theme.iceBright
-				edge.Thickness = if on then 5 else 3
-			end
-			button.MouseEnter:Connect(function() highlight(true) end)
-			button.MouseLeave:Connect(function() highlight(false) end)
-			button.SelectionGained:Connect(function() highlight(true) end)
-			button.SelectionLost:Connect(function() highlight(false) end)
-			button.Activated:Connect(function()
-				choose(i)
-			end)
-			tablets[i] = holder
-			buttons[i] = button
-		end
-
-		if Theme.usingGamepad() then
-			GuiService.SelectedObject = buttons[1]
-		end
-	end
-
-	UserInputService.InputBegan:Connect(function(input)
-		if not offered or UserInputService:GetFocusedTextBox() then
-			return
-		end
-		local slot = KEYS[input.KeyCode]
-		if slot then
-			choose(slot)
-		elseif string.find(input.UserInputType.Name, "Gamepad") and not GuiService.SelectedObject then
-			GuiService.SelectedObject = buttons[1]
-		end
-	end)
-
-	return api
-end
-
-return CardPicker
-]]></string>
-          </Properties>
-        </Item>
         <Item class="ModuleScript" referent="15">
           <Properties>
             <string name="Name">FirstPerson</string>
@@ -1917,7 +1827,7 @@ function FirstPerson.new(playerGui)
 	pcall(function()
 		playerGui.ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor
 	end)
-	for _, kind in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu } do
+	for _, kind in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu, Enum.CoreGuiType.PlayerList } do
 		pcall(function()
 			StarterGui:SetCoreGuiEnabled(kind, false)
 		end)
@@ -1970,7 +1880,7 @@ return FirstPerson
           <Properties>
             <string name="Name">Hud</string>
             <string name="Source"><![CDATA[--!nonstrict
--- Top-left panel: snowflakes, meadow name, frozen percent, progress to the next card.
+-- Top-left panel: snowflakes, meadow name, frozen percent.
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -1983,7 +1893,7 @@ function Hud.new(playerGui)
 	local screen = Theme.screen("FrostHud", 1, false, playerGui)
 	local root = Theme.frame({
 		Position = UDim2.fromOffset(14, 10),
-		Size = UDim2.fromOffset(300, 196),
+		Size = UDim2.fromOffset(300, 204),
 		Parent = screen,
 	})
 	Theme.autoScale(root)
@@ -2012,7 +1922,7 @@ function Hud.new(playerGui)
 	local amountScale = Theme.make("UIScale", { Parent = amount })
 	local flakeScale = Theme.make("UIScale", { Parent = flake })
 
-	local meadow = Theme.panel({ Position = UDim2.fromOffset(0, 80), Size = UDim2.fromOffset(300, 116) }, 16)
+	local meadow = Theme.panel({ Position = UDim2.fromOffset(0, 80), Size = UDim2.fromOffset(300, 64) }, 16)
 	meadow.Parent = root
 	local name = Theme.label({
 		Position = UDim2.fromOffset(14, 8),
@@ -2046,25 +1956,8 @@ function Hud.new(playerGui)
 		Parent = percentBar,
 	})
 
-	local nextLabel = Theme.label({
-		Position = UDim2.fromOffset(14, 66),
-		Size = UDim2.new(1, -28, 0, 18),
-		Text = "Next card",
-		TextSize = 14,
-		TextColor3 = Theme.muted,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Parent = meadow,
-	})
-	local nextBar, setNext = Theme.bar({ Position = UDim2.fromOffset(14, 92), Size = UDim2.new(1, -28, 0, 8) }, 8)
-	nextBar.Parent = meadow
-
-	local target, shown, nextCost = 0, 0, Config.cardCost(0)
+	local target, shown = 0, 0
 	local lastPop = 0
-
-	local function refreshNext()
-		setNext(target / math.max(nextCost, 1))
-		nextLabel.Text = `Next card  {Theme.commas(math.min(target, nextCost))} / {Theme.commas(nextCost)}`
-	end
 
 	local function floatGain(gain)
 		local plus = Theme.label({
@@ -2110,10 +2003,9 @@ function Hud.new(playerGui)
 	end
 
 	-- instant = true for snapshots, so joining does not count up from zero.
-	function api.setFlakes(flakes, cost, instant)
+	function api.setFlakes(flakes, instant)
 		local gain = flakes - target
 		target = flakes
-		nextCost = cost or nextCost
 		if instant then
 			shown = flakes
 			amount.Text = Theme.commas(flakes)
@@ -2125,11 +2017,10 @@ function Hud.new(playerGui)
 			Theme.tween(flakeScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
 			floatGain(gain)
 		end
-		refreshNext()
 	end
 
 	api.setBiome(1)
-	refreshNext()
+	api.root = root
 	return api
 end
 
@@ -2149,7 +2040,8 @@ local modules = script.Parent
 local Theme = require(modules:WaitForChild("Theme"))
 local FirstPerson = require(modules:WaitForChild("FirstPerson"))
 local Hud = require(modules:WaitForChild("Hud"))
-local CardPicker = require(modules:WaitForChild("CardPicker"))
+local TreeScreen = require(modules:WaitForChild("TreeScreen"))
+local Aim = require(modules:WaitForChild("Aim"))
 local Abilities = require(modules:WaitForChild("Abilities"))
 local Banners = require(modules:WaitForChild("Banners"))
 
@@ -2170,9 +2062,12 @@ local function onOverlay()
 end
 
 local hud = Hud.new(playerGui)
-local picker = CardPicker.new(playerGui, function(cardId)
-	remote("Pick"):FireServer(cardId)
+local tree = TreeScreen.new(playerGui, hud.root, function(nodeId)
+	remote("Buy"):FireServer(nodeId)
 end, onOverlay)
+local aim = Aim.new(playerGui, function(point)
+	remote("Click"):FireServer(point)
+end)
 local abilities = Abilities.new(playerGui, function()
 	remote("Nova"):FireServer()
 end)
@@ -2195,6 +2090,16 @@ local banners = Banners.new(playerGui, function()
 	remote("Restart"):FireServer()
 end, onOverlay)
 
+local function showFinish(seconds)
+	tree.setBlocked(true)
+	banners.showFinish(seconds)
+end
+
+local function hideFinish()
+	tree.setBlocked(false)
+	return banners.hideFinish()
+end
+
 local function setBiome(index)
 	hud.setBiome(index)
 	if biomeShown ~= index then
@@ -2208,47 +2113,46 @@ remote("Snapshot").OnClientEvent:Connect(function(data)
 	levels = data.levels or {}
 	setBiome(data.biome)
 	hud.setPercent(data.percent)
-	hud.setFlakes(data.flakes, data.nextCost, true)
+	hud.setFlakes(data.flakes, true)
+	tree.setFlakes(data.flakes)
+	tree.setLevels(levels, true)
+	aim.setLevels(levels)
 	abilities.setLevels(levels, true)
 	if data.finished then
-		picker.close()
-		banners.showFinish(nil)
+		showFinish(nil)
 		return
 	end
-	banners.hideFinish()
-	if data.offer and #data.offer > 0 then
-		picker.open(data.offer, levels)
-	else
-		picker.close()
-	end
+	hideFinish()
 	if not hinted then
 		hinted = true
 		banners.showHint()
 	end
 end)
 
-remote("Stats").OnClientEvent:Connect(function(flakes, percent, nextCost)
-	hud.setFlakes(flakes, nextCost, false)
+remote("Stats").OnClientEvent:Connect(function(flakes, percent)
+	hud.setFlakes(flakes, false)
+	tree.setFlakes(flakes)
 	hud.setPercent(percent)
 end)
 
-remote("Offer").OnClientEvent:Connect(function(offer)
-	banners.hideHint()
-	picker.open(offer, levels)
+remote("ClickFx").OnClientEvent:Connect(function(_, _, cooldown)
+	aim.confirm(cooldown)
 end)
 
 remote("Levels").OnClientEvent:Connect(function(new)
 	levels = new
+	tree.setLevels(levels, false)
+	aim.setLevels(levels)
 	abilities.setLevels(levels, false)
 end)
 
 remote("Biome").OnClientEvent:Connect(function(index)
-	local restarted = banners.hideFinish()
+	local restarted = hideFinish()
 	biomeShown = nil
 	setBiome(index)
 	hud.setPercent(0)
 	if restarted or index == 1 then
-		picker.close()
+		tree.setOpen(false)
 		requestSnapshot()
 	end
 end)
@@ -2258,8 +2162,7 @@ remote("NovaFx").OnClientEvent:Connect(function(_, _, cooldown)
 end)
 
 remote("Finished").OnClientEvent:Connect(function(seconds)
-	picker.close()
-	banners.showFinish(seconds)
+	showFinish(seconds)
 end)
 
 requestSnapshot()
@@ -2514,12 +2417,343 @@ return Theme
 ]]></string>
           </Properties>
         </Item>
+        <Item class="ModuleScript" referent="19">
+          <Properties>
+            <string name="Name">TreeScreen</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- The upgrade tree. Tab, the on-screen button or gamepad Y. Flakes are spent on nodes.
+local ContextActionService = game:GetService("ContextActionService")
+local GuiService = game:GetService("GuiService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Theme = require(script.Parent:WaitForChild("Theme"))
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local TreeScreen = {}
+
+local NODE_W, NODE_H = 148, 100
+local COL, ROW = 164, 124
+local PANEL_W, PANEL_H = 860, 660
+local TOP = 84
+
+local nodeById = {}
+for _, node in Config.Nodes do
+	nodeById[node.id] = node
+end
+
+local function centre(node)
+	return Vector2.new(PANEL_W / 2 + node.col * COL, TOP + node.row * ROW + NODE_H / 2)
+end
+
+-- onBuy(nodeId) asks the server; onVisibility() tells the caller the screen opened or closed.
+function TreeScreen.new(playerGui, hudRoot, onBuy, onVisibility)
+	local screen = Theme.screen("FrostTree", 10, true, playerGui)
+	screen.Enabled = false
+	local backdrop = Theme.backdrop(screen)
+	backdrop.Modal = false
+
+	local panel = Theme.panel({
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(PANEL_W, PANEL_H),
+		BackgroundTransparency = 0.06,
+		Active = true,
+	}, 28)
+	panel.Parent = screen
+	local panelScale = Theme.make("UIScale", { Parent = panel })
+	local fit = 1
+	Theme.onViewport(function(viewport)
+		fit = math.clamp(math.min((viewport.X - 16) / PANEL_W, (viewport.Y - 16) / PANEL_H), 0.35, 1.25)
+		panelScale.Scale = fit
+	end)
+
+	Theme.label({ Position = UDim2.fromOffset(24, 16), Size = UDim2.fromOffset(360, 40), Text = "Tree of Winter", TextSize = 34, Font = Theme.titleFont, TextXAlignment = Enum.TextXAlignment.Left, Parent = panel })
+	local wallet = Theme.label({ AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -84, 0, 18), Size = UDim2.fromOffset(300, 36), Text = "❄ 0", TextSize = 28, TextColor3 = Theme.ice, Font = Theme.titleFont, TextXAlignment = Enum.TextXAlignment.Right, Parent = panel })
+
+	local close = Theme.make("TextButton", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -16, 0, 14),
+		Size = UDim2.fromOffset(48, 48),
+		BackgroundColor3 = Theme.slateLight,
+		BorderSizePixel = 0,
+		Text = "X",
+		TextSize = 24,
+		Font = Theme.titleFont,
+		TextColor3 = Theme.text,
+		Parent = panel,
+	})
+	Theme.corner(14, close)
+	Theme.stroke(Theme.ice, 1.5, 0.3, close)
+
+	-- footer: details of the hovered or selected node
+	local footer = Theme.label({ AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 24, 1, -12), Size = UDim2.new(1, -48, 0, 56), Text = "", TextSize = 19, TextWrapped = true, Parent = panel })
+
+	-- connectors first, so nodes draw over them
+	local lines = {}
+	for _, node in Config.Nodes do
+		local parent = node.needs and nodeById[node.needs]
+		if parent then
+			local a, b = centre(parent), centre(node)
+			local delta = b - a
+			local line = Theme.frame({
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2),
+				Size = UDim2.fromOffset(delta.Magnitude, 4),
+				Rotation = math.deg(math.atan2(delta.Y, delta.X)),
+				BackgroundColor3 = Theme.slateLight,
+				BackgroundTransparency = 0,
+				Parent = panel,
+			})
+			Theme.corner(2, line)
+			lines[node.id] = line
+		end
+	end
+
+	local levels, flakes = {}, 0
+	local widgets = {}
+	local buttonsById = {}
+	local focused = nil
+	local lastBuy = 0
+	local isOpen = false
+
+	local function state(node)
+		local level = levels[node.id] or 0
+		if level >= node.max then
+			return "maxed", level
+		end
+		if node.needs and (levels[node.needs] or 0) < node.needsLevel then
+			return "locked", level
+		end
+		local price = Config.nodeCost(node, level)
+		return if flakes >= price then "affordable" else "poor", level, price
+	end
+
+	local function describe(node)
+		if not node then
+			footer.Text = if Theme.isTouch()
+				then "Tap an upgrade to read it, tap again to buy."
+				else "Point at an upgrade to read it. Buy with a click."
+			return
+		end
+		local kind, level = state(node)
+		local note = `Level {level} of {node.max}`
+		if kind == "locked" then
+			note = `Needs {nodeById[node.needs].name} level {node.needsLevel}`
+		elseif kind == "maxed" then
+			note = "Fully grown"
+		end
+		footer.Text = `{node.name}: {node.text}\n{note}`
+	end
+
+	-- floating button in the HUD with a badge counting affordable nodes
+	local openButton = Theme.make("TextButton", {
+		Position = UDim2.fromOffset(0, 152),
+		Size = UDim2.fromOffset(196, 48),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Text = "",
+		Selectable = false,
+		Parent = hudRoot,
+	})
+	Theme.fill(openButton, Theme.iceDeep, Theme.slate, 16, 0.05)
+	Theme.stroke(Theme.ice, 2, 0.25, openButton)
+	Theme.label({ Size = UDim2.fromScale(1, 1), Text = if Theme.isTouch() then "✶ Upgrades" else "✶ Upgrades (Tab)", TextSize = 20, Font = Theme.titleFont, Parent = openButton })
+	local badge = Theme.label({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -2, 0, 2), Size = UDim2.fromOffset(28, 28), Text = "", TextSize = 17, TextColor3 = Theme.slate, Font = Theme.titleFont, Visible = false, ZIndex = 3, Parent = openButton })
+	badge.BackgroundTransparency = 0
+	badge.BackgroundColor3 = Theme.iceBright
+	Theme.corner(14, badge)
+
+	local function refresh()
+		local affordable = 0
+		for _, node in Config.Nodes do
+			local kind, level, price = state(node)
+			local w = widgets[node.id]
+			local locked = kind == "locked"
+			if kind == "affordable" then
+				affordable += 1
+			end
+			w.fill.BackgroundTransparency = if locked then 0.55 else 0
+			w.gradient.Color = if kind == "maxed"
+				then ColorSequence.new(Color3.fromRGB(150, 210, 250), Color3.fromRGB(70, 130, 190))
+				elseif kind == "affordable" then ColorSequence.new(Color3.fromRGB(70, 136, 200), Color3.fromRGB(28, 62, 104))
+				else ColorSequence.new(Theme.slateLight, Theme.slate)
+			w.edge.Color = if kind == "affordable" or kind == "maxed" then Theme.iceBright else Theme.ice
+			w.edge.Thickness = if kind == "affordable" then 4 else 2
+			w.edge.Transparency = if locked then 0.75 elseif kind == "poor" then 0.5 else 0
+			w.icon.TextTransparency = if locked then 0.6 else 0
+			w.name.TextTransparency = if locked then 0.5 else 0
+			w.level.Text = `{level}/{node.max}`
+			w.level.TextTransparency = if locked then 0.5 else 0
+			w.price.Text = if kind == "maxed" then "MAX" elseif locked then "Locked" else `❄ {Theme.commas(price)}`
+			w.price.TextColor3 = if kind == "affordable" or kind == "maxed"
+				then Color3.new(1, 1, 1)
+				elseif kind == "poor" then Color3.fromRGB(226, 150, 160)
+				else Theme.muted
+			local line = lines[node.id]
+			if line then
+				line.BackgroundColor3 = if locked then Theme.slateLight else Theme.ice
+			end
+		end
+		wallet.Text = `❄ {Theme.commas(flakes)}`
+		badge.Visible = affordable > 0
+		badge.Text = tostring(affordable)
+		describe(focused)
+	end
+
+	local function buy(node)
+		if not isOpen or state(node) ~= "affordable" or os.clock() - lastBuy < 0.25 then
+			return
+		end
+		lastBuy = os.clock()
+		onBuy(node.id)
+	end
+
+	for _, node in Config.Nodes do
+		local c = centre(node)
+		local button = Theme.make("TextButton", {
+			Name = node.id,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(c.X, c.Y),
+			Size = UDim2.fromOffset(NODE_W, NODE_H),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Text = "",
+			AutoButtonColor = false,
+			Parent = panel,
+		})
+		-- solid backing hides the lines behind a dimmed node
+		local backing = Theme.frame({ Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.slate, BackgroundTransparency = 0, ZIndex = 0, Parent = button })
+		Theme.corner(16, backing)
+		local fill = Theme.fill(button, Theme.slateLight, Theme.slate, 16)
+		local edge = Theme.stroke(Theme.ice, 2, 0.4, button)
+		local scale = Theme.make("UIScale", { Parent = button })
+		local function text(y, height, size, value)
+			return Theme.label({ Position = UDim2.fromOffset(4, y), Size = UDim2.new(1, -8, 0, height), Text = value, TextSize = size, Font = Theme.titleFont, ZIndex = 2, Parent = button })
+		end
+		widgets[node.id] = {
+			fill = fill,
+			gradient = fill:FindFirstChildOfClass("UIGradient"),
+			edge = edge,
+			scale = scale,
+			icon = text(5, 34, 28, node.icon),
+			name = text(40, 20, 17, node.name),
+			price = text(74, 20, 18, ""),
+			level = Theme.label({ AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6), Size = UDim2.fromOffset(40, 16), Text = "", TextSize = 14, TextColor3 = Theme.muted, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 2, Parent = button }),
+		}
+		buttonsById[node.id] = button
+
+		local function focus(on)
+			Theme.tween(scale, 0.12, { Scale = if on then 1.07 else 1 })
+			if on then
+				focused = node
+				describe(node)
+			elseif focused == node and not Theme.isTouch() then
+				focused = nil
+				describe(nil)
+			end
+		end
+		button.MouseEnter:Connect(function() focus(true) end)
+		button.MouseLeave:Connect(function() focus(false) end)
+		button.SelectionGained:Connect(function() focus(true) end)
+		button.SelectionLost:Connect(function() focus(false) end)
+		button.Activated:Connect(function(input)
+			if input and input.UserInputType == Enum.UserInputType.Touch and focused ~= node then
+				focused = node
+				describe(node)
+				return
+			end
+			focused = node
+			buy(node)
+		end)
+	end
+
+	local api = {}
+	local blocked = false
+
+	function api.setOpen(open)
+		if open == isOpen or (open and (blocked or Theme.overlayOpen())) then
+			return
+		end
+		isOpen = open
+		screen.Enabled = open
+		backdrop.Modal = open
+		Theme.setCursorFor("tree", open)
+		focused = nil
+		if open then
+			refresh()
+			backdrop.BackgroundTransparency = 1
+			Theme.tween(backdrop, 0.2, { BackgroundTransparency = 0.45 })
+			panelScale.Scale = fit * 0.85
+			Theme.tween(panelScale, 0.3, { Scale = fit }, Enum.EasingStyle.Back)
+			if Theme.usingGamepad() then
+				GuiService.SelectedObject = buttonsById.touch
+			end
+		else
+			GuiService.SelectedObject = nil
+		end
+		onVisibility()
+	end
+
+	-- used while the finish screen is up
+	function api.setBlocked(value)
+		if value then
+			api.setOpen(false)
+		end
+		blocked = value
+		openButton.Visible = not value
+	end
+
+	openButton.Activated:Connect(function()
+		api.setOpen(true)
+	end)
+	close.Activated:Connect(function()
+		api.setOpen(false)
+	end)
+
+	ContextActionService:BindActionAtPriority("FrostTree", function(_, inputState)
+		if inputState == Enum.UserInputState.Begin then
+			api.setOpen(not isOpen)
+		end
+		return Enum.ContextActionResult.Sink
+	end, false, 3000, Enum.KeyCode.Tab, Enum.KeyCode.ButtonY)
+
+	UserInputService.InputBegan:Connect(function(input)
+		if isOpen and input.KeyCode == Enum.KeyCode.ButtonB then
+			api.setOpen(false)
+		end
+	end)
+
+	function api.setFlakes(value)
+		flakes = value
+		refresh()
+	end
+
+	function api.setLevels(new, instant)
+		for id, w in widgets do
+			if not instant and (new[id] or 0) > (levels[id] or 0) then
+				w.scale.Scale = 1.25
+				Theme.tween(w.scale, 0.4, { Scale = 1 }, Enum.EasingStyle.Back)
+			end
+		end
+		levels = table.clone(new)
+		refresh()
+	end
+
+	refresh()
+	return api
+end
+
+return TreeScreen
+]]></string>
+          </Properties>
+        </Item>
       </Item>
-      <Item class="Folder" referent="19">
+      <Item class="Folder" referent="20">
         <Properties>
           <string name="Name">World</string>
         </Properties>
-        <Item class="ModuleScript" referent="20">
+        <Item class="ModuleScript" referent="21">
           <Properties>
             <string name="Name">AssetIds</string>
             <string name="Source"><![CDATA[-- Paste uploaded Roblox asset ids here (see README). Empty = built-in fallback.
@@ -2527,23 +2761,29 @@ return {
 	music = "", -- assets/audio/winter_walk.ogg
 	freeze = "", -- assets/audio/freeze.ogg
 	nova = "", -- assets/audio/cold_snap.ogg
+	buy = "", -- assets/audio/buy.ogg
+	complete = "", -- assets/audio/complete.ogg
 }
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="21">
+        <Item class="ModuleScript" referent="22">
           <Properties>
             <string name="Name">Build</string>
             <string name="Source"><![CDATA[--!strict
 -- Small helpers for building scenery out of parts.
 local Build = {}
 
-function Build.part(parent: Instance, size: Vector3, cf: CFrame, color: Color3, material: Enum.Material?, shape: string?): Part
-	local p = Instance.new("Part")
+local function setup(p: BasePart, size: Vector3, cf: CFrame, color: Color3, material: Enum.Material?)
 	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
 	p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
 	p.Size, p.CFrame, p.Color = size, cf, color
 	p.Material = material or Enum.Material.SmoothPlastic
+end
+
+function Build.part(parent: Instance, size: Vector3, cf: CFrame, color: Color3, material: Enum.Material?, shape: string?): Part
+	local p = Instance.new("Part")
+	setup(p, size, cf, color, material)
 	if shape == "ball" then
 		local m = Instance.new("SpecialMesh")
 		m.MeshType = Enum.MeshType.Sphere
@@ -2561,11 +2801,45 @@ function Build.limb(parent: Instance, a: Vector3, b: Vector3, width: number, col
 	return Build.part(parent, Vector3.new((b - a).Magnitude, width, width), cf, color, material, "cylinder")
 end
 
+-- A wedge: full height at its +Z end, sloping down to nothing at -Z.
+function Build.wedge(parent: Instance, size: Vector3, cf: CFrame, color: Color3, material: Enum.Material?): WedgePart
+	local p = Instance.new("WedgePart")
+	setup(p, size, cf, color, material)
+	p.Parent = parent
+	return p
+end
+
+-- A flat round disc lying on the ground plane.
+function Build.disc(parent: Instance, at: Vector3, width: number, height: number, color: Color3, material: Enum.Material?): Part
+	return Build.part(parent, Vector3.new(height, width, width), CFrame.new(at) * CFrame.Angles(0, 0, math.pi / 2), color, material, "cylinder")
+end
+
+-- Any flat triangle, made of two right-angled wedges. Returns both.
+function Build.triangle(parent: Instance, a: Vector3, b: Vector3, c: Vector3, color: Color3, material: Enum.Material?, thickness: number?): { BasePart }
+	-- Reorder so that b to c is the longest side and the foot of a falls between them.
+	local ab, ac, bc = (b - a).Magnitude, (c - a).Magnitude, (c - b).Magnitude
+	if ab > ac and ab > bc then
+		a, c = c, a
+	elseif ac > bc then
+		a, b = b, a
+	end
+	local thick = thickness or 0.6
+	local back = (c - b).Unit
+	local right = (c - a):Cross(b - a).Unit
+	local up = back:Cross(right).Unit
+	local height = math.max(0.05, math.abs((b - a):Dot(up)))
+	local one = Build.wedge(parent, Vector3.new(thick, height, math.max(0.05, math.abs((b - a):Dot(back)))),
+		CFrame.fromMatrix((a + b) / 2, right, up, back), color, material)
+	local two = Build.wedge(parent, Vector3.new(thick, height, math.max(0.05, math.abs((c - a):Dot(back)))),
+		CFrame.fromMatrix((a + c) / 2, -right, up, -back), color, material)
+	return { one, two }
+end
+
 return Build
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="22">
+        <Item class="ModuleScript" referent="23">
           <Properties>
             <string name="Name">Critters</string>
             <string name="Source"><![CDATA[--!strict
@@ -2697,13 +2971,14 @@ return Critters
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="23">
+        <Item class="ModuleScript" referent="24">
           <Properties>
             <string name="Name">Effects</string>
             <string name="Source"><![CDATA[--!strict
 -- Sparkles on freezing plants, the Cold Snap ring, music and sounds.
+local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
-local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local Build = require(script.Parent.Build)
 local Ids = require(script.Parent.AssetIds)
@@ -2713,21 +2988,56 @@ local folder = Instance.new("Folder")
 folder.Name = "Effects"
 folder.Parent = Workspace
 
-local pool: { { part: Part, emitter: ParticleEmitter } } = {}
-for i = 1, 16 do
-	local part = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, -50, 0), Color3.new(1, 1, 1))
-	part.Transparency = 1
+local PHONE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+local ICE = Color3.fromRGB(190, 230, 255)
+
+local function emitter(parent: Instance, texture: string, life: NumberRange, speed: NumberRange): ParticleEmitter
 	local e = Instance.new("ParticleEmitter")
 	e.Enabled = false
-	e.Lifetime = NumberRange.new(0.4, 0.9)
-	e.Speed = NumberRange.new(3, 7)
+	e.Texture = texture
+	e.Lifetime, e.Speed = life, speed
 	e.SpreadAngle = Vector2.new(180, 180)
-	e.Size = NumberSequence.new(0.3, 0)
-	e.Color = ColorSequence.new(Color3.fromRGB(200, 235, 255))
-	e.LightEmission = 1
-	e.Parent = part
-	pool[i] = { part = part, emitter = e }
+	e.Rotation, e.RotSpeed = NumberRange.new(0, 360), NumberRange.new(-40, 40)
+	e.Color = ColorSequence.new(ICE)
+	e.Parent = parent
+	return e
 end
+
+-- Reused spots that puff glitter and cold mist.
+local pool: { { part: Part, glitter: ParticleEmitter, mist: ParticleEmitter } } = {}
+for i = 1, if PHONE then 12 else 24 do
+	local part = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, -50, 0), Color3.new(1, 1, 1))
+	part.Transparency = 1
+	local glitter = emitter(part, "rbxasset://textures/particles/sparkles_main.dds", NumberRange.new(0.4, 1), NumberRange.new(3, 8))
+	glitter.Size = NumberSequence.new(0.35, 0)
+	glitter.Acceleration = Vector3.new(0, -5, 0)
+	glitter.LightEmission = 1
+	local mist = emitter(part, "rbxasset://textures/particles/smoke_main.dds", NumberRange.new(0.7, 1.3), NumberRange.new(0.6, 2))
+	mist.Size = NumberSequence.new(1, 4)
+	mist.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.2, 0.75), NumberSequenceKeypoint.new(1, 1),
+	})
+	mist.LightEmission = 0.4
+	mist.Drag = 2
+	pool[i] = { part = part, glitter = glitter, mist = mist }
+end
+
+-- Ice splinters thrown by plants that freeze close by. A fixed set, reused.
+type Shard = { part: Part, at: Vector3, speed: Vector3, spin: CFrame, turn: CFrame, live: boolean }
+local PARKED = CFrame.new(0, -50, 0)
+local shards: { Shard } = {}
+local liveShards = 0
+for i = 1, if PHONE then 40 else 90 do
+	local size = Vector3.new(0.1, 0.3 + i % 4 * 0.1, 0.16 + i % 3 * 0.05)
+	local part = Build.part(folder, size, PARKED, ICE:Lerp(Color3.new(1, 1, 1), i % 3 / 3), Enum.Material.Ice)
+	part.Shape = Enum.PartType.Wedge
+	shards[i] = { part = part, at = Vector3.zero, speed = Vector3.zero, spin = CFrame.identity, turn = CFrame.identity, live = false }
+end
+
+type Wave = { at: Vector3, radius: number, age: number, parts: { Part } }
+local waves: { Wave } = {}
+local WAVE_TIME = 0.65
+local WAVE_PARTS = 24
 
 local function sound(id: string, fallback: string, volume: number, looped: boolean): Sound
 	local s = Instance.new("Sound")
@@ -2740,18 +3050,36 @@ end
 local music = sound(Ids.music, "", 0.35, true)
 local freeze = sound(Ids.freeze, "rbxasset://sounds/electronicpingshort.wav", 0.12, false)
 local nova = sound(Ids.nova, "rbxasset://sounds/swoosh.wav", 0.5, false)
+local buy = sound(Ids.buy, "rbxasset://sounds/electronicpingshort.wav", 0.4, false)
+local complete = sound(Ids.complete, "rbxasset://sounds/electronicpingshort.wav", 0.6, false)
 if Ids.music ~= "" then music:Play() end
 
 local nextPool = 0
+local nextShard = 0
+local burstTokens = 0
 local lastChime = 0
 local step = 0
 local SCALE = { 1, 1.122, 1.26, 1.498, 1.682 } -- pentatonic
+local BURSTS_PER_SECOND = if PHONE then 25 else 60
 
-function Effects.sparkle(position: Vector3)
+local function puff(position: Vector3, glitter: number, mist: number)
 	nextPool = nextPool % #pool + 1
 	local p = pool[nextPool]
 	p.part.CFrame = CFrame.new(position)
-	p.emitter:Emit(8)
+	if glitter > 0 then p.glitter:Emit(glitter) end
+	if mist > 0 then p.mist:Emit(mist) end
+end
+
+function Effects.buy()
+	SoundService:PlayLocalSound(buy)
+end
+
+function Effects.complete()
+	SoundService:PlayLocalSound(complete)
+end
+
+function Effects.sparkle(position: Vector3)
+	puff(position, 6, 1)
 	if os.clock() - lastChime > 0.09 then
 		lastChime = os.clock()
 		step = step % (#SCALE * 2) + 1
@@ -2760,147 +3088,722 @@ function Effects.sparkle(position: Vector3)
 	end
 end
 
+-- A plant snaps to ice: splinters, glitter and mist. Silently skipped when too many ask at once
+-- or the plant is too far away for it to be seen.
+function Effects.burst(position: Vector3)
+	local camera = Workspace.CurrentCamera
+	if burstTokens < 1 or not camera then return end
+	local distance = (camera.CFrame.Position - position).Magnitude
+	if distance > 55 then return end
+	burstTokens -= 1
+	puff(position, 3, 1)
+	if distance > 32 then return end
+	for _ = 1, 3 do
+		nextShard = nextShard % #shards + 1
+		local s = shards[nextShard]
+		if not s.live then liveShards += 1 end
+		local angle = math.random() * math.pi * 2
+		local out = 3 + math.random() * 4
+		s.live, s.at = true, position
+		s.speed = Vector3.new(math.cos(angle) * out, 5 + math.random() * 5, math.sin(angle) * out)
+		s.spin = CFrame.Angles(angle, angle * 2, 0)
+		s.turn = CFrame.Angles(0.15 + math.random() * 0.2, 0.1, 0.2)
+	end
+end
+
+-- Cold Snap: a jagged wall of ice races outward, mist rolls behind it.
 function Effects.nova(position: Vector3, radius: number)
 	SoundService:PlayLocalSound(nova)
-	local ring = Build.part(folder, Vector3.new(0.6, 2, 2), CFrame.new(position.X, 1.5, position.Z) * CFrame.Angles(0, 0, math.pi / 2),
-		Color3.fromRGB(170, 225, 255), Enum.Material.Neon, "cylinder")
-	ring.Transparency = 0.4
-	local t = TweenService:Create(ring, TweenInfo.new(0.55, Enum.EasingStyle.Quad), { Size = Vector3.new(0.6, radius * 2, radius * 2), Transparency = 1 })
-	t.Completed:Connect(function() ring:Destroy() end)
-	t:Play()
+	local wave: Wave = { at = Vector3.new(position.X, 0, position.Z), radius = radius, age = 0, parts = {} }
+	for k = 1, WAVE_PARTS do
+		local p = Build.part(folder, Vector3.new(0.5, 1, 1), PARKED, ICE, Enum.Material.Neon)
+		p.Shape = Enum.PartType.Wedge
+		p.Transparency = 0.25
+		wave.parts[k] = p
+	end
+	table.insert(waves, wave)
+	puff(wave.at + Vector3.new(0, 2, 0), 30, 4)
+	for k = 1, 8 do
+		local angle = k / 8 * math.pi * 2
+		puff(wave.at + Vector3.new(math.cos(angle), 0, math.sin(angle)) * radius * 0.55 + Vector3.new(0, 1.2, 0), 4, 3)
+	end
 end
+
+RunService.RenderStepped:Connect(function(dt: number)
+	burstTokens = math.min(8, burstTokens + dt * BURSTS_PER_SECOND)
+	if liveShards == 0 and #waves == 0 then return end
+	local list: { BasePart }, cfs: { CFrame } = {}, {}
+	if liveShards > 0 then
+		for _, s in shards do
+			if s.live then
+				s.speed += Vector3.new(0, -26 * dt, 0)
+				s.at += s.speed * dt
+				s.spin *= s.turn
+				if s.at.Y < -0.3 then
+					s.live = false
+					liveShards -= 1
+				end
+				table.insert(list, s.part)
+				table.insert(cfs, if s.live then CFrame.new(s.at) * s.spin else PARKED)
+			end
+		end
+	end
+	for w = #waves, 1, -1 do
+		local wave = waves[w]
+		wave.age += dt
+		local n = wave.age / WAVE_TIME
+		if n >= 1 then
+			for _, p in wave.parts do p:Destroy() end
+			table.remove(waves, w)
+		else
+			local r = wave.radius * (1 - (1 - n) ^ 2)
+			local width = r * math.pi * 2 / WAVE_PARTS * 1.15
+			local height = 3.2 * math.sin(math.pi * math.min(1, n * 0.85 + 0.15))
+			for k, p in wave.parts do
+				local tall = height * (0.7 + k * 7 % 5 * 0.12)
+				p.Size = Vector3.new(0.45, tall, width)
+				p.Transparency = 0.25 + 0.75 * n * n
+				table.insert(list, p)
+				table.insert(cfs, CFrame.new(wave.at) * CFrame.Angles(0, k / WAVE_PARTS * math.pi * 2, 0)
+					* CFrame.new(r, tall / 2, 0) * CFrame.Angles(0, 0, -0.3))
+			end
+		end
+	end
+	if #list > 0 then Workspace:BulkMoveTo(list, cfs, Enum.BulkMoveMode.FireCFrameChanged) end
+end)
 
 return Effects
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="24">
+        <Item class="ModuleScript" referent="25">
           <Properties>
             <string name="Name">Plants</string>
             <string name="Source"><![CDATA[--!strict
--- Renders the field. One plant per cell; freezing is animated, only nearby plants sway.
+-- Renders the field as seen from first person, in two layers.
+--
+-- Far layer, every cell: a stalk, a head and a snow tile (hidden until frozen). Static.
+-- Near layer: a pool of detail rigs (petals, bells, leaves, grass) that add to the far parts of
+-- the cells around the camera. When you walk, rigs are taken from behind you and reused ahead.
+--
+-- Part budget with GRID = 64 and at most MAX_PIECES (20) parts per rig:
+--   far   4096 x 3 + 1 turf                    = 12289 (4096 of them invisible until frozen)
+--   near  377 rigs x 20 = 7540 on desktop, 149 rigs x 20 = 2980 on phones
+-- Only native part shapes, no SpecialMesh, no shadows. Per frame work is limited to plants near
+-- the camera (half of them each frame) and to a capped number of freezing plants.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
-local Config = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Config"))
-local Build = require(script.Parent.Build)
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Effects = require(script.Parent.Effects)
 
-local ICE = Color3.fromRGB(175, 225, 255)
-local ICE_DEEP = Color3.fromRGB(110, 165, 215)
-local SNOW = Color3.fromRGB(232, 242, 255)
-local SWAY_RADIUS = 36
-local FREEZE_TIME = 0.55
+local PHONE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+local DETAIL_CELLS = if PHONE then 7 else 11 -- radius of the near layer
+local SWAY_RADIUS = if PHONE then 16 else 25 -- studs
+local ANIMATE_RADIUS = if PHONE then 48 else 75 -- studs; farther plants just change colour
+local MAX_ANIMATED = if PHONE then 50 else 130 -- plants animated in one frame
+local MAX_FLIPS = if PHONE then 120 else 250 -- plants that change without animation, per frame
+local NEW_RIGS, MOVED_RIGS = 5, 14 -- per frame
+local MAX_PIECES = 20
+local LOAD_SLICE = 0.007 -- seconds of building per frame
 
+local FREEZE_TIME = 0.75
+local WAVE_SPEED = 42 -- studs per second
+local MAX_DELAY = 0.7
+local BRUSH_RADIUS = 4.5 -- plants lean out of your way
+
+local ICE = Color3.fromRGB(178, 226, 255)
+local ICE_DEEP = Color3.fromRGB(104, 164, 218)
+local SNOW = Color3.fromRGB(234, 243, 255)
+local FLASH = Color3.new(1, 1, 1)
+local CLASSES = { 0.84, 1, 1.16 } -- plant sizes
+
+local BALL, BLOCK, ROUND, WEDGE = Enum.PartType.Ball, Enum.PartType.Block, Enum.PartType.Cylinder, Enum.PartType.Wedge
+local PLAIN, FROZEN = Enum.Material.SmoothPlastic, Enum.Material.Ice
+
+type Role = "stem" | "leaf" | "head" | "accent" | "glow" | "crystal"
+type Piece = { shape: Enum.PartType, size: Vector3, offset: CFrame, role: Role }
+type Look = { shape: Enum.PartType, far: Vector3, near: Vector3, offset: CFrame }
+type Species = { head: Look, pieces: { Piece } }
+type Sized = {
+	height: number, headFar: Vector3, headNear: Vector3, headOffset: CFrame,
+	sizes: { Vector3 }, offsets: { CFrame }, rise: { number },
+}
+type Rig = { parts: { Part }, owner: Plant?, class: number, shade: number, frozen: boolean? }
 type Plant = {
-	base: Vector3, yaw: number, lean: number, phase: number, height: number,
-	parts: { BasePart }, offsets: { CFrame }, tile: BasePart, frozen: boolean,
+	base: Vector3, yaw: number, lean: number, phase: number, class: number, shade: number,
+	tiltX: number, tiltZ: number, stage: number, -- 0 alive, 1 freezing, 2 frozen
+	startAt: number, instant: boolean, progress: number,
+	stalk: Part, head: Part, tile: Part, tileSize: number, round: boolean, rig: Rig?,
 }
 
 local Plants = {}
 local plants: { Plant } = {}
+local rigs: { Rig } = {}
+local active: { Plant } = {}
+local loaded = false
+local loadId = 0
+local frame = 0
+local lastX, lastZ, settled = -999, -999, false
+
 local folder = Instance.new("Folder")
 folder.Name = "Field"
 folder.Parent = Workspace
-local animating: { [number]: number } = {} -- index -> progress 0..1
-local biome = Config.Biomes[1]
+local rigFolder = Instance.new("Folder")
+rigFolder.Name = "Detail"
+rigFolder.Parent = folder
 
-local function pose(plant: Plant, angle: number, list: { BasePart }, cfs: { CFrame })
-	local root = CFrame.new(plant.base) * CFrame.Angles(0, plant.yaw, 0) * CFrame.Angles(angle, 0, 0)
-	for k, part in plant.parts do
-		table.insert(list, part)
-		table.insert(cfs, root * plant.offsets[k])
+local function newPart(parent: Instance, shape: Enum.PartType, size: Vector3, cf: CFrame, color: Color3, material: Enum.Material): Part
+	local p = Instance.new("Part")
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+	p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	p.Shape, p.Size, p.CFrame = shape, size, cf
+	p.Color, p.Material = color, material
+	p.Parent = parent
+	return p
+end
+
+-- Cells around the camera, nearest first.
+local around: { { x: number, z: number, d: number } } = {}
+for z = -DETAIL_CELLS, DETAIL_CELLS do
+	for x = -DETAIL_CELLS, DETAIL_CELLS do
+		local d = math.sqrt(x * x + z * z)
+		if d <= DETAIL_CELLS then table.insert(around, { x = x, z = z, d = d }) end
 	end
 end
+table.sort(around, function(a: { d: number }, b: { d: number }) return a.d < b.d end)
 
-local function add(plant: Plant, size: Vector3, offset: CFrame, color: Color3, shape: string?)
-	local p = Build.part(folder, size, CFrame.new(plant.base) * offset, color, nil, shape)
-	table.insert(plant.parts, p)
-	table.insert(plant.offsets, offset)
+---------------------------------------------------------------------------------------------------
+-- Flowers. Built at size 1 with the root at the origin; h is the height of the bloom.
+---------------------------------------------------------------------------------------------------
+local TURN = math.pi * 2
+local UPRIGHT = CFrame.Angles(0, 0, math.pi / 2) -- turns a cylinder's axis from X to Y
+
+local function species(id: string, h: number): Species
+	local rng = Random.new(#id * 31 + 5)
+	local pieces: { Piece } = {}
+	local function add(shape: Enum.PartType, size: Vector3, offset: CFrame, role: Role)
+		table.insert(pieces, { shape = shape, size = size, offset = offset, role = role })
+	end
+	local function ball(d: number, at: CFrame, role: Role) add(BALL, Vector3.new(d, d, d), at, role) end
+	local function disc(d: number, thick: number, at: CFrame, role: Role) add(ROUND, Vector3.new(thick, d, d), at * UPRIGHT, role) end
+	-- A pointed leaf rising from `at`, `out` radians away from upright.
+	local function blade(length: number, width: number, at: CFrame, out: number, role: Role)
+		add(WEDGE, Vector3.new(0.07, length, width), at * CFrame.Angles(out, 0, 0) * CFrame.new(0, length / 2, 0) * CFrame.Angles(0, math.pi / 2, 0), role)
+	end
+	local function ring(angle: number, radius: number, y: number): CFrame
+		return CFrame.new(0, y, 0) * CFrame.Angles(0, angle, 0) * CFrame.new(0, 0, radius)
+	end
+	-- A thin side stem from the ground; returns the frame of its tip.
+	local function shoot(angle: number, length: number, out: number): CFrame
+		local root = ring(angle, 0.12, 0) * CFrame.Angles(out, 0, 0)
+		add(BLOCK, Vector3.new(0.09, length, 0.09), root * CFrame.new(0, length / 2, 0), "stem")
+		return root * CFrame.new(0, length, 0)
+	end
+	local function grass(count: number, length: number)
+		for k = 1, count do
+			blade(length * rng:NextNumber(0.75, 1.2), rng:NextNumber(0.4, 0.7),
+				ring(k / count * TURN + rng:NextNumber(-0.5, 0.5), rng:NextNumber(0.35, 1.35), -0.05), rng:NextNumber(0.1, 0.55), "leaf")
+		end
+	end
+
+	local top = CFrame.new(0, h, 0)
+	local head: Look
+
+	if id == "poppy" then
+		-- Open cup of four round petals, a nodding bud and a crowned seed pod.
+		top *= CFrame.Angles(0.35, 0, 0)
+		head = { shape = ROUND, far = Vector3.new(0.4, 1.9, 1.9), near = Vector3.new(0.16, 1.1, 1.1), offset = top * UPRIGHT }
+		for k = 0, 3 do
+			local lift = if k % 2 == 0 then 0.16 else 0.24
+			disc(1.3, 0.07, top * CFrame.Angles(0, k * TURN / 4, 0) * CFrame.new(0, lift, 0.55) * CFrame.Angles(-0.6, 0, 0), "head")
+		end
+		ball(0.52, top * CFrame.new(0, 0.2, 0), "accent")
+		ball(0.42, shoot(2.2, h * 0.72, 0.28), "leaf")
+		local pod = shoot(4.4, h * 0.85, 0.24)
+		ball(0.4, pod, "leaf")
+		disc(0.46, 0.08, pod * CFrame.new(0, 0.2, 0), "accent")
+		grass(8, 1.4)
+	elseif id == "sunflower" then
+		-- Big face of twelve pointed rays: three thin squares turned against each other.
+		top *= CFrame.Angles(1.05, 0, 0)
+		head = { shape = ROUND, far = Vector3.new(0.2, 2.4, 2.4), near = Vector3.new(0.12, 2, 2), offset = top * UPRIGHT }
+		for k = 0, 2 do
+			add(BLOCK, Vector3.new(1.95, 0.05, 1.95), top * CFrame.new(0, 0.03 + k * 0.03, 0) * CFrame.Angles(0, k * TURN / 12, 0), "head")
+		end
+		disc(1.25, 0.24, top * CFrame.new(0, 0.12, 0), "accent")
+		disc(1.1, 0.16, top * CFrame.new(0, -0.12, 0), "leaf")
+		for k = 0, 1 do
+			disc(1.15, 0.06, ring(k * math.pi + 1.3, 0.6, h * (0.38 + k * 0.17)) * CFrame.Angles(0.35, 0, 0), "leaf")
+		end
+		local small = shoot(1.9, h * 0.6, 0.3) * CFrame.Angles(0.5, -1.9, 0)
+		disc(1.15, 0.1, small, "head")
+		disc(0.6, 0.18, small * CFrame.new(0, 0.05, 0), "accent")
+		grass(6, 1.8)
+	elseif id == "lavender" then
+		-- A sheaf of slim spikes with whorls of florets.
+		head = { shape = ROUND, far = Vector3.new(h * 0.5, 0.56, 0.56), near = Vector3.new(h * 0.5, 0.28, 0.28), offset = CFrame.new(0, h * 0.8, 0) * UPRIGHT }
+		for k = 0, 3 do
+			disc(0.64 - k * 0.09, 0.24, CFrame.new(0, h * (0.62 + k * 0.125), 0) * CFrame.Angles(0.12, k, 0), "head")
+		end
+		blade(0.6, 0.36, CFrame.new(0, h * 0.99, 0), 0.08, "accent")
+		for k = 0, 3 do
+			local tip = shoot(k * TURN / 4 + 0.4, h * (0.5 + k % 2 * 0.16), 0.2 + k * 0.05)
+			disc(0.32, h * 0.4, tip * CFrame.new(0, h * 0.12, 0), "head")
+		end
+		grass(5, 1.5)
+	elseif id == "foxglove" then
+		-- A tall spire hung with bells, largest at the bottom.
+		head = { shape = ROUND, far = Vector3.new(h * 0.52, 0.85, 0.85), near = Vector3.new(h * 0.46, 0.17, 0.17), offset = CFrame.new(0, h * 0.78, 0) * UPRIGHT }
+		for k = 0, 5 do
+			local s = 1.1 - k * 0.13
+			local bell = ring(k * 2.4, 0.04, h * (0.6 + k * 0.075)) * CFrame.Angles(2.45, 0, 0)
+			disc(0.52 * s, 0.7 * s, bell * CFrame.new(0, 0.4 * s, 0), "head")
+			disc(0.74 * s, 0.14 * s, bell * CFrame.new(0, 0.76 * s, 0), "accent")
+		end
+		blade(0.75, 0.3, CFrame.new(0, h * 0.96, 0), 0.12, "head")
+		grass(5, 2)
+	elseif id == "ember" then
+		-- A flame: pointed petals around a glowing core, with coals on side shoots.
+		head = { shape = BLOCK, far = Vector3.new(1.05, 1.05, 1.05), near = Vector3.new(0.5, 0.5, 0.5),
+			offset = CFrame.new(0, h, 0) * CFrame.Angles(0.615, 0, math.pi / 4) }
+		for k = 0, 5 do
+			local inner = k % 2 == 0
+			blade(if inner then 1.75 else 1.25, 0.72, ring(k * TURN / 6, 0.22, h - 0.35), if inner then 0.22 else 0.62, "head")
+		end
+		ball(0.62, CFrame.new(0, h + 0.12, 0), "glow")
+		for k = 0, 1 do
+			ball(0.38, shoot(k * 2.6 + 0.8, h * (0.62 - k * 0.14), 0.36), "glow")
+		end
+		grass(7, 1.4)
+	else
+		-- Clover: round pompom of pointed florets over three-part leaves.
+		head = { shape = BALL, far = Vector3.new(1.25, 1.25, 1.25), near = Vector3.new(0.72, 0.72, 0.72), offset = top }
+		for k = 0, 5 do
+			blade(0.86, 0.78, ring(k * TURN / 6, 0.1, h - 0.22), if k % 2 == 0 then 1.15 else 0.5, "head")
+		end
+		disc(0.62, 0.16, top * CFrame.new(0, -0.3, 0), "accent")
+		ball(0.72, shoot(2.6, h * 0.62, 0.4), "head")
+		for t = 0, 1 do
+			local hub = ring(t * 2.8 + 0.6, 0.75, h * (0.24 + t * 0.12)) * CFrame.Angles(0.2, 0, 0)
+			for k = 0, 2 do
+				disc(0.74, 0.06, hub * CFrame.Angles(0, k * TURN / 3, 0) * CFrame.new(0, 0.02 * k, 0.36) * CFrame.Angles(-0.2, 0, 0), "leaf")
+			end
+		end
+		grass(3, 1)
+	end
+
+	-- Ice that breaks out of the ground when the plant freezes.
+	for k = 0, 1 do
+		local length = 1.7 - k * 0.5
+		add(WEDGE, Vector3.new(0.42, length, 0.5), ring(k * 2.7 + 1, 0.55, 0) * CFrame.Angles(0.35, k, 0) * CFrame.new(0, length / 2 - 0.1, 0), "crystal")
+	end
+	assert(#pieces <= MAX_PIECES, "too many parts per plant")
+	return { head = head, pieces = pieces }
 end
 
-function Plants.load(biomeIndex: number)
-	biome = Config.Biomes[biomeIndex] or Config.Biomes[1]
-	folder:ClearAllChildren()
-	table.clear(plants)
-	table.clear(animating)
-	local rng = Random.new(1000 + biomeIndex)
-	for i = 1, Config.GRID * Config.GRID do
-		local jitter = Vector3.new(rng:NextNumber(-1, 1), 0, rng:NextNumber(-1, 1))
-		local h = biome.height * rng:NextNumber(0.75, 1.15)
-		local tile = Build.part(folder, Vector3.new(Config.CELL, 0.1, Config.CELL),
-			CFrame.new(Config.cellPosition(i) + Vector3.new(0, 0.02, 0)), SNOW, Enum.Material.Snow)
-		tile.Transparency = 1
-		local plant: Plant = {
-			base = Config.cellPosition(i) + jitter, yaw = rng:NextNumber(0, math.pi * 2),
-			lean = rng:NextNumber(-0.12, 0.12), phase = rng:NextNumber(0, 6), height = h,
-			parts = {}, offsets = {}, tile = tile, frozen = false,
+---------------------------------------------------------------------------------------------------
+-- Current meadow
+---------------------------------------------------------------------------------------------------
+local current: Species
+local sized: { Sized } = {}
+local alive: { { [string]: Color3 } } = {} -- [shade][role]
+local iced: { [string]: Color3 } = {}
+
+local function prepare(biome: any)
+	current = species(biome.id, biome.height)
+	table.clear(sized)
+	for c, scale in CLASSES do
+		local s: Sized = {
+			height = biome.height * scale, headFar = current.head.far * scale, headNear = current.head.near * scale,
+			headOffset = current.head.offset.Rotation + current.head.offset.Position * scale,
+			sizes = {}, offsets = {}, rise = {},
 		}
-		add(plant, Vector3.new(0.16, h, 0.16), CFrame.new(0, h / 2, 0), biome.stem)
-		add(plant, Vector3.new(0.9, 0.12, 0.35), CFrame.new(0.35, h * 0.35, 0) * CFrame.Angles(0, 0, 0.6), biome.stem, "ball")
-		local tilt = CFrame.new(0, h, 0) * CFrame.Angles(rng:NextNumber(0.15, 0.5), 0, 0)
-		add(plant, Vector3.new(1.25, 0.38, 1.25) * (0.7 + biome.height * 0.14), tilt, biome.head, "ball")
-		add(plant, Vector3.new(0.5, 0.45, 0.5), tilt * CFrame.new(0, 0.12, 0), biome.accent, "ball")
-		pose(plant, plant.lean, {}, {})
-		plants[i] = plant
-		local list, cfs = {}, {}
-		pose(plant, plant.lean, list, cfs)
-		Workspace:BulkMoveTo(list, cfs, Enum.BulkMoveMode.FireCFrameChanged)
-		if i % 512 == 0 then task.wait() end
+		for k, piece in current.pieces do
+			s.sizes[k] = piece.size * scale
+			s.offsets[k] = piece.offset.Rotation + piece.offset.Position * scale
+			s.rise[k] = math.clamp(piece.offset.Y / biome.height, 0, 1)
+		end
+		sized[c] = s
+	end
+	local white, dark = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
+	table.clear(alive)
+	for shade = 1, 3 do
+		local function vary(c: Color3, by: number): Color3
+			return if shade == 1 then c:Lerp(dark, by) elseif shade == 3 then c:Lerp(white, by) else c
+		end
+		alive[shade] = {
+			stem = vary(biome.stem, 0.12), leaf = vary(biome.stem:Lerp(Color3.fromRGB(120, 176, 70), 0.22), 0.14),
+			head = vary(biome.head, 0.1), accent = biome.accent, glow = biome.accent, crystal = ICE,
+		}
+	end
+	iced = {
+		stem = ICE_DEEP, leaf = ICE_DEEP:Lerp(ICE, 0.45), head = ICE:Lerp(biome.head, 0.14),
+		accent = SNOW, glow = SNOW, crystal = ICE:Lerp(SNOW, 0.4),
+	}
+end
+
+---------------------------------------------------------------------------------------------------
+-- Posing and painting
+---------------------------------------------------------------------------------------------------
+local function stalkSize(plant: Plant, stretch: number): Vector3
+	local h = sized[plant.class].height * stretch
+	-- Far away one leafy wedge stands in for stem and leaves; up close it is only the stem.
+	return if plant.rig then Vector3.new(0.17, h, 0.17) else Vector3.new(0.26, h, 1.1)
+end
+
+local function pose(plant: Plant, stretch: number, sunk: number, list: { BasePart }, cfs: { CFrame })
+	local s = sized[plant.class]
+	local root = CFrame.new(plant.base) * CFrame.Angles(plant.tiltX, 0, plant.tiltZ) * CFrame.Angles(0, plant.yaw, 0)
+	local rig = plant.rig
+	local n = #list
+	list[n + 1] = plant.stalk
+	-- The wedge's point is on its back edge, so shift it to end under the bloom.
+	cfs[n + 1] = root * CFrame.Angles(0, math.pi / 2, 0) * CFrame.new(0, s.height * stretch / 2, if rig then 0 else -0.5)
+	list[n + 2] = plant.head
+	local headAt = s.headOffset
+	cfs[n + 2] = root * (headAt + Vector3.new(0, headAt.Y * (stretch - 1), 0))
+	if rig then
+		n += 2
+		local pieces, offsets = current.pieces, s.offsets
+		for k, part in rig.parts do
+			local offset = offsets[k]
+			if pieces[k].role == "crystal" then
+				if sunk > 0 then offset += Vector3.new(0, -1.5 * sunk, 0) end
+			elseif stretch ~= 1 then
+				offset += Vector3.new(0, offset.Y * (stretch - 1), 0)
+			end
+			list[n + k] = part
+			cfs[n + k] = root * offset
+		end
 	end
 end
 
-local function finish(plant: Plant)
-	for k, part in plant.parts do
-		part.Color = if k <= 2 then ICE_DEEP elseif k == 3 then ICE else SNOW
-		part.Material = if k == 3 then Enum.Material.Glass else Enum.Material.Ice
+local function paintRig(plant: Plant, rig: Rig, frozen: boolean)
+	if rig.frozen == frozen and (frozen or rig.shade == plant.shade) then return end
+	local palette = if frozen then iced else alive[plant.shade]
+	for k, part in rig.parts do
+		local role = current.pieces[k].role
+		part.Color = palette[role]
+		part.Material = if frozen then FROZEN elseif role == "glow" then Enum.Material.Neon else PLAIN
+		if role == "crystal" then part.Transparency = if frozen then 0 else 1 end
 	end
+	rig.frozen, rig.shade = frozen, plant.shade
+end
+
+local function setHeadAndStalk(plant: Plant)
+	local s = sized[plant.class]
+	plant.head.Size = if plant.rig then s.headNear else s.headFar
+	plant.stalk.Size = stalkSize(plant, 1)
+end
+
+local function setTile(plant: Plant, spread: number)
+	local size = plant.tileSize * spread
+	-- A circle has to be wider than a square to reach the corners of its cell.
+	plant.tile.Size = if plant.round then Vector3.new(0.1, size * 1.22, size * 1.22) else Vector3.new(size, 0.1, size)
+end
+
+local function finish(plant: Plant, list: { BasePart }, cfs: { CFrame })
+	plant.stage, plant.progress = 2, 1
+	plant.stalk.Color, plant.stalk.Material = iced.stem, FROZEN
+	plant.head.Color, plant.head.Material = iced.head, FROZEN
+	setTile(plant, 1)
 	plant.tile.Transparency = 0
+	setHeadAndStalk(plant)
+	if plant.rig then paintRig(plant, plant.rig, true) end
+	pose(plant, 1, 0, list, cfs)
 end
 
-function Plants.freeze(indices: { number }, instant: boolean?)
-	for _, i in indices do
-		local plant = plants[i]
-		if plant and not plant.frozen then
-			plant.frozen = true
-			if instant then
-				finish(plant)
+-- One frame of freezing. Frost climbs from root to bloom in a white front, the plant shivers and
+-- hunches, then snaps upright with a pop while ice breaks through the soil.
+local function animate(plant: Plant, n: number, age: number, list: { BasePart }, cfs: { CFrame })
+	local before = plant.progress
+	plant.progress = n
+	local old = alive[plant.shade]
+	local function climb(part: Part, role: Role, rise: number)
+		local a, b = math.clamp(before * 3 - rise * 0.9, 0, 1), math.clamp(n * 3 - rise * 0.9, 0, 1)
+		if a == b then return end
+		part.Color = if b < 0.4 then old[role]:Lerp(FLASH, b / 0.4) else FLASH:Lerp(iced[role], (b - 0.4) / 0.6)
+	end
+	climb(plant.stalk, "stem", 0.4)
+	climb(plant.head, "head", 1)
+	local s = sized[plant.class]
+	local rig = plant.rig
+	if rig then
+		rig.frozen = nil -- half painted
+		for k, part in rig.parts do
+			local role = current.pieces[k].role
+			if role ~= "crystal" then
+				climb(part, role, s.rise[k])
+			elseif before < 0.4 and n >= 0.4 then
+				part.Transparency = 0
+			end
+		end
+	end
+
+	local stretch, bloom = 1, 1
+	if n < 0.38 then
+		stretch = 1 - 0.09 * math.sin(n / 0.38 * math.pi / 2)
+		bloom = 1 - 0.2 * (n / 0.38)
+	else
+		local m = (n - 0.38) / 0.62
+		local spring = math.exp(-4.5 * m) * math.cos(m * 11)
+		stretch, bloom = 1 - 0.09 * spring, 1 - 0.2 * spring + 0.35 * math.exp(-9 * m) * math.min(1, m * 8)
+	end
+	plant.head.Size = (if rig then s.headNear else s.headFar) * bloom
+	plant.stalk.Size = stalkSize(plant, stretch)
+
+	if before <= 0 then
+		-- Close by, the snow spreads as a round patch; far away a cheaper block does.
+		plant.round = true
+		plant.tile.Shape = ROUND
+		plant.tile.CFrame *= UPRIGHT
+		plant.tile.Transparency = 0
+	end
+	if before < 0.6 then setTile(plant, math.clamp(n / 0.6, 0.1, 1)) end
+	if before < 0.38 and n >= 0.38 then
+		Effects.burst(plant.base + Vector3.new(0, s.height * 0.85, 0))
+	end
+
+	-- Settle from the wind-blown pose to the resting one.
+	local shiver = if n < 0.38 then math.sin(age * 70 + plant.phase) * 0.045 else 0
+	plant.tiltX += (plant.lean - plant.tiltX) * 0.2
+	plant.tiltZ += (shiver - plant.tiltZ) * 0.5
+	pose(plant, stretch, 1 - math.clamp((n - 0.4) / 0.2, 0, 1), list, cfs)
+end
+
+---------------------------------------------------------------------------------------------------
+-- Near layer
+---------------------------------------------------------------------------------------------------
+local function giveRig(plant: Plant, rig: Rig, list: { BasePart }, cfs: { CFrame })
+	local previous = rig.owner
+	if previous then
+		previous.rig = nil
+		setHeadAndStalk(previous)
+		pose(previous, 1, 0, list, cfs)
+	end
+	rig.owner, plant.rig = plant, rig
+	if rig.class ~= plant.class then
+		rig.class = plant.class
+		for k, size in sized[plant.class].sizes do rig.parts[k].Size = size end
+	end
+	paintRig(plant, rig, plant.stage == 2)
+	setHeadAndStalk(plant)
+	pose(plant, 1, 0, list, cfs)
+end
+
+local function newRig(plant: Plant): Rig
+	local rig: Rig = { parts = {}, owner = nil, class = plant.class, shade = 0, frozen = nil }
+	local s = sized[plant.class]
+	for k, piece in current.pieces do
+		rig.parts[k] = newPart(rigFolder, piece.shape, s.sizes[k], CFrame.new(plant.base), ICE, PLAIN)
+	end
+	table.insert(rigs, rig)
+	return rig
+end
+
+local function placeRigs(cx: number, cz: number, list: { BasePart }, cfs: { CFrame })
+	if cx == lastX and cz == lastZ and settled then return end
+	lastX, lastZ, settled = cx, cz, true
+	local spare: { Rig }? = nil
+	local made, moved = 0, 0
+	for _, cell in around do
+		local x, z = cx + cell.x, cz + cell.z
+		local plant = if x >= 0 and z >= 0 and x < Config.GRID and z < Config.GRID then plants[z * Config.GRID + x + 1] else nil
+		if plant and not plant.rig then
+			if made >= NEW_RIGS or moved >= MOVED_RIGS then
+				settled = false
+				return
+			end
+			if #rigs < #around then
+				made += 1
+				giveRig(plant, newRig(plant), list, cfs)
 			else
-				animating[i] = 0
+				if not spare then
+					local found: { Rig } = {}
+					for _, rig in rigs do
+						local owner = rig.owner
+						if owner then
+							local ox, oz = Config.indexAt(owner.tile.Position)
+							if (ox - cx) ^ 2 + (oz - cz) ^ 2 > DETAIL_CELLS ^ 2 then table.insert(found, rig) end
+						end
+					end
+					spare = found
+				end
+				local rig = table.remove(spare :: { Rig })
+				if not rig then return end
+				moved += 1
+				giveRig(plant, rig, list, cfs)
 			end
 		end
 	end
 end
 
-function Plants.positionOf(i: number): Vector3?
-	local p = plants[i]
-	return if p then p.base + Vector3.new(0, p.height, 0) else nil
-end
+---------------------------------------------------------------------------------------------------
+-- Public
+---------------------------------------------------------------------------------------------------
+local turf: Part? = nil
 
-function Plants.update(dt: number, clock: number, camera: Vector3)
+function Plants.load(biomeIndex: number)
+	local biome = Config.Biomes[biomeIndex] or Config.Biomes[1]
+	loadId += 1
+	local mine = loadId
+	loaded = false
+	table.clear(active)
+	table.clear(rigs)
+	rigFolder:ClearAllChildren()
+	for _, plant in plants do plant.rig = nil end
+	prepare(biome)
+
+	local side = (Config.GRID + 1) * Config.CELL
+	local ground = turf or newPart(folder, BLOCK, Vector3.new(side, 0.1, side), CFrame.new(0, -0.02, 0), biome.ground, Enum.Material.Grass)
+	turf = ground
+	ground.Color = biome.ground:Lerp(biome.stem, 0.75)
+
+	local rng = Random.new(1000 + biomeIndex)
+	local facing = biome.id == "sunflower" -- sunflowers all look the same way
 	local list, cfs = {}, {}
-	for i, t in animating do
+	local slice = os.clock()
+	for i = 1, Config.GRID * Config.GRID do
+		local cell = Config.cellPosition(i)
+		local base = cell + Vector3.new(rng:NextNumber(-1, 1), 0, rng:NextNumber(-1, 1))
+		local class, shade = rng:NextInteger(1, #CLASSES), rng:NextInteger(1, 3)
+		local yaw = if facing then rng:NextNumber(-0.55, 0.55) else rng:NextNumber(0, TURN)
+		local lean = rng:NextNumber(-0.12, 0.12)
+		local tileSize = Config.CELL * rng:NextNumber(1.12, 1.3)
+		-- Turned a little and at slightly different heights: a soft snow edge, no flicker.
+		local tileAt = CFrame.new(cell + Vector3.new(0, rng:NextNumber(0.01, 0.06), 0)) * CFrame.Angles(0, rng:NextNumber(-0.35, 0.35), 0)
+		local s = sized[class]
+		local stem, bloom = alive[shade].stem, alive[shade].head
 		local plant = plants[i]
-		local n = math.min(1, t + dt / FREEZE_TIME)
-		for k, part in plant.parts do
-			local from = if k <= 2 then biome.stem elseif k == 3 then biome.head else biome.accent
-			local to = if k <= 2 then ICE_DEEP elseif k == 3 then ICE else SNOW
-			part.Color = from:Lerp(to, n)
-		end
-		plant.tile.Transparency = 1 - n
-		pose(plant, plant.lean + math.sin(n * math.pi * 3) * (1 - n) * 0.25, list, cfs)
-		if n >= 1 then
-			finish(plant)
-			animating[i] = nil
+		if plant then
+			plant.head.Shape = current.head.shape
+			plant.stalk.Color, plant.stalk.Material = stem, PLAIN
+			plant.head.Color, plant.head.Material = bloom, PLAIN
+			plant.tile.Transparency = 1
+			if plant.round then
+				plant.round = false
+				plant.tile.Shape = BLOCK
+			end
+			plant.tile.CFrame = tileAt
+			plant.base, plant.yaw, plant.lean, plant.class, plant.shade = base, yaw, lean, class, shade
+			plant.tileSize = tileSize
 		else
-			animating[i] = n
+			local tile = newPart(folder, BLOCK, Vector3.new(tileSize, 0.1, tileSize), tileAt, SNOW, Enum.Material.Snow)
+			tile.Transparency = 1
+			plant = {
+				base = base, yaw = yaw, lean = lean, phase = rng:NextNumber(0, 6), class = class, shade = shade,
+				tiltX = lean, tiltZ = 0, stage = 0, startAt = 0, instant = false, progress = 0,
+				stalk = newPart(folder, WEDGE, Vector3.new(0.26, s.height, 1.1), CFrame.new(base), stem, PLAIN),
+				head = newPart(folder, current.head.shape, s.headFar, CFrame.new(base), bloom, PLAIN),
+				tile = tile, tileSize = tileSize, round = false, rig = nil,
+			} :: Plant
+			plants[i] = plant
+		end
+		plant.tiltX, plant.tiltZ, plant.stage, plant.progress = lean, 0, 0, 0
+		setHeadAndStalk(plant)
+		pose(plant, 1, 0, list, cfs)
+		if os.clock() - slice > LOAD_SLICE then
+			Workspace:BulkMoveTo(list, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+			table.clear(list)
+			table.clear(cfs)
+			task.wait()
+			if loadId ~= mine then return end -- another meadow started loading
+			slice = os.clock()
 		end
 	end
+	Workspace:BulkMoveTo(list, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+	settled = false
+	loaded = true
+end
+
+function Plants.freeze(indices: { number }, instant: boolean?)
+	local fresh: { Plant } = {}
+	local sum = Vector3.zero
+	for _, i in indices do
+		local plant = plants[i]
+		if plant and plant.stage == 0 then
+			plant.stage = 1
+			sum += plant.base
+			table.insert(fresh, plant)
+			table.insert(active, plant)
+		end
+	end
+	if #fresh == 0 then return end
+	-- The wave runs outward from the middle of the patch. Scattered cells (creeping ice) have no
+	-- meaningful middle, so they crackle at random instead.
+	local middle = sum / #fresh
+	local reach = 0
+	for _, plant in fresh do reach = math.max(reach, (plant.base - middle).Magnitude) end
+	local patch = reach < 45 and reach < 6 * math.sqrt(#fresh) + 4
+	local now = os.clock()
+	for _, plant in fresh do
+		plant.instant = instant == true
+		local delay = if patch then (plant.base - middle).Magnitude / WAVE_SPEED + plant.phase * 0.012 else plant.phase / 6 * 0.35
+		plant.startAt = if instant then 0 else now + math.min(delay, MAX_DELAY)
+	end
+end
+
+function Plants.positionOf(i: number): Vector3?
+	local p = plants[i]
+	return if p then p.base + Vector3.new(0, sized[p.class].height, 0) else nil
+end
+
+function Plants.update(_dt: number, clock: number, camera: Vector3)
+	if not loaded then return end
+	frame += 1
+	local list: { BasePart }, cfs: { CFrame } = {}, {}
 	local cx, cz = Config.indexAt(camera)
-	local r = math.ceil(SWAY_RADIUS / Config.CELL)
-	for z = math.max(0, cz - r), math.min(Config.GRID - 1, cz + r) do
-		for x = math.max(0, cx - r), math.min(Config.GRID - 1, cx + r) do
+	placeRigs(cx, cz, list, cfs)
+
+	local animated, flips, kept = 0, 0, 0
+	for k = 1, #active do
+		local plant = active[k]
+		local age = clock - plant.startAt
+		local keep = true
+		if age >= 0 then
+			local dx, dz = plant.base.X - camera.X, plant.base.Z - camera.Z
+			local close = not plant.instant and dx * dx + dz * dz < ANIMATE_RADIUS * ANIMATE_RADIUS
+			-- A plant that has begun always finishes its animation.
+			if close and age < FREEZE_TIME and (plant.progress > 0 or animated < MAX_ANIMATED) then
+				animated += 1
+				animate(plant, math.max(age / FREEZE_TIME, 0.001), age, list, cfs)
+			elseif plant.progress > 0 or flips < MAX_FLIPS then
+				flips += 1
+				plant.tiltX, plant.tiltZ = plant.lean, 0
+				finish(plant, list, cfs)
+				keep = false
+			end
+		end
+		if keep then
+			kept += 1
+			active[kept] = plant
+		end
+	end
+	for k = #active, kept + 1, -1 do active[k] = nil end
+
+	-- Wind and brushing past, nearest cells only, half of them per frame.
+	local reach = math.ceil(SWAY_RADIUS / Config.CELL) + 1
+	for k, cell in around do
+		if cell.d > reach then break end
+		local x, z = cx + cell.x, cz + cell.z
+		if (x + z + frame) % 2 == 0 and x >= 0 and z >= 0 and x < Config.GRID and z < Config.GRID then
 			local plant = plants[z * Config.GRID + x + 1]
-			if plant and not plant.frozen then
-				local wind = math.sin(clock * 1.7 + plant.phase + plant.base.X * 0.08) * 0.09
-				pose(plant, plant.lean + wind, list, cfs)
+			if plant and plant.stage == 0 then
+				local dx, dz = plant.base.X - camera.X, plant.base.Z - camera.Z
+				local d = math.sqrt(dx * dx + dz * dz)
+				local calm = math.max(0, 1 - (d / SWAY_RADIUS) ^ 2)
+				local gust = math.sin(clock * 1.6 - (plant.base.X + plant.base.Z * 0.6) * 0.11)
+				local flutter = math.sin(clock * 3.3 + plant.phase)
+				local tx = plant.lean + (gust * 0.075 + flutter * 0.03) * calm
+				local tz = (gust * -0.05 + math.cos(clock * 2.6 + plant.phase) * 0.03) * calm
+				if d < BRUSH_RADIUS and d > 0.01 then
+					local push = (1 - d / BRUSH_RADIUS) ^ 2 * 0.9 / d
+					tx += push * dz
+					tz -= push * dx
+				end
+				plant.tiltX, plant.tiltZ = tx, tz
+				pose(plant, 1, 1, list, cfs)
 			end
 		end
 	end
@@ -2913,179 +3816,615 @@ return Plants
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="25">
+        <Item class="ModuleScript" referent="26">
           <Properties>
             <string name="Name">Scenery</string>
             <string name="Source"><![CDATA[--!strict
--- Ground, hills, pines, standing stones and one landmark per meadow.
+-- Everything around the field: rolling hills, mountains, trees and one grand landmark per meadow.
+-- Frost creeps outwards over all of it as the meadow freezes. The landmark freezes last.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Build = require(script.Parent.Build)
+local Sky = require(script.Parent.Sky)
 
 local Scenery = {}
 local half = Config.GRID * Config.CELL / 2
+local rng = Random.new(7)
+local M = Enum.Material
+local rgb = Color3.fromRGB
+local V = Vector3.new
+
+local SNOW = rgb(228, 239, 252)
+local ICE = rgb(150, 205, 245)
+local GLOW_ICE = rgb(150, 225, 255)
+local STONE = rgb(122, 120, 128)
+local BARK = rgb(74, 52, 42)
+local SITE = V(0, 0, -(half + 72)) -- where landmarks stand
+local GRAND = 1.35 -- landmarks are drawn at a handy size, then enlarged by this
+
 local folder = Instance.new("Folder")
 folder.Name = "Scenery"
 folder.Parent = Workspace
+local land = Instance.new("Folder", folder)
+land.Name = "Land"
+local grove = Instance.new("Folder", folder)
+grove.Name = "Grove"
+local landmark = Instance.new("Folder", folder)
+landmark.Name = "Landmark"
 
-local rng = Random.new(7)
-local STONE = Color3.fromRGB(110, 112, 125)
-local BARK = Color3.fromRGB(70, 48, 38)
+type Look = { grass: Color3, rock: Color3, leaf: Color3, leaf2: Color3, bark: Color3, tree: string }
+local LOOKS: { Look } = {
+	{ grass = rgb(96, 142, 70), rock = rgb(112, 128, 140), leaf = rgb(92, 150, 74), leaf2 = rgb(158, 192, 96), bark = BARK, tree = "round" },
+	{ grass = rgb(120, 118, 62), rock = rgb(134, 100, 98), leaf = rgb(62, 92, 54), leaf2 = rgb(98, 112, 58), bark = rgb(84, 56, 44), tree = "tall" },
+	{ grass = rgb(176, 148, 66), rock = rgb(158, 128, 96), leaf = rgb(206, 158, 48), leaf2 = rgb(232, 196, 84), bark = rgb(222, 212, 190), tree = "flat" },
+	{ grass = rgb(116, 104, 136), rock = rgb(100, 90, 128), leaf = rgb(140, 104, 184), leaf2 = rgb(196, 156, 220), bark = rgb(70, 56, 74), tree = "round" },
+	{ grass = rgb(58, 96, 74), rock = rgb(74, 98, 98), leaf = rgb(36, 82, 66), leaf2 = rgb(58, 110, 80), bark = rgb(56, 46, 42), tree = "pine" },
+	{ grass = rgb(98, 62, 44), rock = rgb(78, 54, 56), leaf = rgb(204, 78, 32), leaf2 = rgb(240, 142, 44), bark = rgb(38, 30, 32), tree = "flat" },
+}
 
-local function around(angle: number, radius: number): Vector3
-	return Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
-end
+-- Frost ------------------------------------------------------------------------------------
+type Frosted = { part: BasePart, warm: Color3, cold: Color3, delay: number, shown: number, light: PointLight?, snowy: Enum.Material?, material: Enum.Material }
+type Ground = { item: Frosted, tone: string, shade: number }
+local landItems: { Frosted } = {} -- hills and mountains, kept for the whole game
+local biomeItems: { Frosted } = {} -- trees and landmark, rebuilt per meadow
+local grounds: { Ground } = {}
+local progress = 0
 
-local function pine(parent: Instance, at: Vector3, s: number)
-	Build.limb(parent, at, at + Vector3.new(0, 7 * s, 0), 2 * s, BARK, Enum.Material.Wood)
-	local green = Color3.fromRGB(38, 82, 62):Lerp(Color3.fromRGB(60, 105, 70), rng:NextNumber())
-	for tier = 0, 4 do
-		local w = (12 - tier * 2.2) * s
-		Build.part(parent, Vector3.new(w, 4.5 * s, w), CFrame.new(at + Vector3.new(0, (6 + tier * 2.6) * s, 0)),
-			green, Enum.Material.Grass, "ball")
+local function paint(item: Frosted, force: boolean?)
+	local f = math.clamp((progress - item.delay) / 0.3, 0, 1)
+	if not force and math.abs(f - item.shown) < 0.04 and not ((f == 0 or f == 1) and f ~= item.shown) then return end
+	item.shown = f
+	local color = item.warm:Lerp(item.cold, f)
+	item.part.Color = color
+	if item.light then item.light.Color = color end
+	if item.snowy then
+		local wanted = if f > 0.65 then item.snowy else item.material
+		if item.part.Material ~= wanted then item.part.Material = wanted end
 	end
 end
 
-local hills = Instance.new("Folder", folder)
-local lawn = Build.part(folder, Vector3.new(1400, 4, 1400), CFrame.new(0, -2.1, 0), Color3.fromRGB(70, 100, 58), Enum.Material.Grass)
-lawn.CanCollide = true
-local soil = Build.part(folder, Vector3.new(half * 2 + 6, 0.2, half * 2 + 6), CFrame.new(0, -0.11, 0), Config.Biomes[1].ground, Enum.Material.Ground)
+-- Registers a part for frosting. delay is the progress (0 to 0.7) at which it starts to freeze.
+local function frost(list: { Frosted }, part: BasePart, delay: number, cold: Color3?, snowy: Enum.Material?): Frosted
+	local item: Frosted = {
+		part = part, warm = part.Color, cold = cold or part.Color:Lerp(SNOW, 0.84), delay = delay,
+		shown = -1, snowy = snowy, material = part.Material,
+	}
+	table.insert(list, item)
+	return item
+end
 
-for i = 1, 26 do
-	local at = around(i / 26 * math.pi * 2, rng:NextNumber(300, 380))
-	local h = rng:NextNumber(50, 130)
-	Build.part(hills, Vector3.new(h * 2.2, h, h * 2.2), CFrame.new(at), Color3.fromRGB(78, 100, 88), Enum.Material.Slate, "ball")
-	Build.part(hills, Vector3.new(h * 0.8, h * 0.28, h * 0.8), CFrame.new(at + Vector3.new(0, h * 0.42, 0)),
-		Color3.fromRGB(232, 240, 250), Enum.Material.Snow, "ball")
+-- Hills ------------------------------------------------------------------------------------
+local SPOKES = 32
+local RINGS = { half + 13, half + 40, half + 86, half + 156 }
+local LIFT = { 0, 5, 17, 30 }
+
+local function ground(ring: number, spoke: number): Vector3
+	local a = spoke / SPOKES * math.pi * 2
+	local c, s = math.cos(a), math.sin(a)
+	-- Square near the field, round further out.
+	local square = 1 / math.max(math.abs(c), math.abs(s))
+	local r = RINGS[ring] * (square + (1 - square) * (ring - 1) / 3)
+	local x, z = c * r, s * r
+	if ring == 1 then return V(x, -0.4, z) end
+	local roll = 0.35 + 0.65 * math.clamp(math.noise(x / 70 + 3.3, z / 70 + 8.1) + 0.5, 0, 1) + 0.25 * math.sin(spoke * 2.4 + ring)
+	-- Keep a level clearing for the landmark.
+	local clear = math.clamp(((V(x, 0, z) - SITE).Magnitude - 58) / 36, 0, 1)
+	return V(x, math.max(0.6, LIFT[ring] * roll) * clear - 0.4, z)
 end
-for _ = 1, 90 do
-	pine(folder, around(rng:NextNumber(0, math.pi * 2), rng:NextNumber(half * 1.5, half * 2.4)), rng:NextNumber(0.8, 1.7))
+
+type Slope = { a: Vector3, b: Vector3, c: Vector3, ring: number }
+local slopes: { Slope } = {}
+
+local function facet(a: Vector3, b: Vector3, c: Vector3, tone: string, shade: number, delay: number, material: Enum.Material, thick: number)
+	for _, p in Build.triangle(land, a, b, c, STONE, material, thick) do
+		table.insert(grounds, { item = frost(landItems, p, delay, nil, M.Snow), tone = tone, shade = shade })
+	end
 end
-for i = 1, 9 do
-	local at = around(i / 9 * math.pi * 2, half + 14)
-	Build.part(folder, Vector3.new(4, rng:NextNumber(9, 16), 2.5),
-		CFrame.new(at + Vector3.new(0, 5, 0)) * CFrame.Angles(rng:NextNumber(-0.1, 0.1), rng:NextNumber(0, 3), rng:NextNumber(-0.1, 0.1)),
-		STONE, Enum.Material.Slate)
+
+for ring = 1, 3 do
+	for spoke = 0, SPOKES - 1 do
+		local a, b = ground(ring, spoke), ground(ring, (spoke + 1) % SPOKES)
+		local c, d = ground(ring + 1, spoke), ground(ring + 1, (spoke + 1) % SPOKES)
+		local flip = (ring + spoke) % 2 == 0
+		for _, t in (if flip then { { a, b, c }, { b, d, c } } else { { a, b, d }, { a, d, c } }) :: { { Vector3 } } do
+			table.insert(slopes, { a = t[1], b = t[2], c = t[3], ring = ring })
+			if math.max(t[1].Y, t[2].Y, t[3].Y) > 0.1 then -- flat ones are covered by the lawn
+				facet(t[1], t[2], t[3], "grass", rng:NextNumber(-0.09, 0.09) - ring * 0.03, 0.05 + ring * 0.13 + rng:NextNumber(0, 0.12), M.Grass, 0.5)
+			end
+		end
+	end
 end
--- Low invisible wall so players stay near the meadow.
+
+local lawn = Build.part(land, V(1500, 4, 1500), CFrame.new(0, -2.1, 0), STONE, M.Grass)
+lawn.CanCollide = true
+table.insert(grounds, { item = frost(landItems, lawn, 0.15, nil, M.Snow), tone = "grass", shade = 0 })
+local soil = Build.part(land, V(half * 2 + 6, 0.2, half * 2 + 6), CFrame.new(0, -0.11, 0), Config.Biomes[1].ground, M.Ground)
+
+-- Mountains --------------------------------------------------------------------------------
+-- Only the side facing the meadow exists: a lit and a shaded face with a jagged snow cap.
+local function mountain(angle: number, radius: number, width: number, height: number, far: number)
+	local out = V(math.cos(angle), 0, math.sin(angle))
+	local side = V(-out.Z, 0, out.X)
+	local foot = out * radius + V(0, -4, 0)
+	local peak = foot + V(0, height, 0) + side * width * rng:NextNumber(-0.12, 0.12)
+	local left, right = foot - side * width * 0.5, foot + side * width * 0.5
+	local front = foot - out * width * 0.3 + side * width * rng:NextNumber(-0.14, 0.14)
+	facet(left, front, peak, "rock", 0.07 + far, 0.3 + far, M.Slate, 1)
+	facet(front, right, peak, "rock", -0.07 + far, 0.3 + far, M.Slate, 1)
+	local pull = V(0, 1.5, 0) - out * 3
+	local l = peak:Lerp(left, rng:NextNumber(0.26, 0.36)) + pull
+	local f = peak:Lerp(front, rng:NextNumber(0.36, 0.5)) + pull
+	local r = peak:Lerp(right, rng:NextNumber(0.26, 0.36)) + pull
+	facet(l, f, peak + pull, "cap", 0, 0, M.Snow, 1)
+	facet(f, r, peak + pull, "cap", -0.1, 0, M.Snow, 1)
+	if far > 0 then -- a lower shoulder breaks up the outline of the great peaks
+		local lean = if rng:NextNumber() < 0.5 then -1 else 1
+		local spur = foot + side * width * 0.3 * lean - out * width * 0.12 + V(0, height * rng:NextNumber(0.5, 0.64), 0)
+		local toe = foot + side * width * 0.26 * lean - out * width * 0.45
+		facet(foot + side * width * (0.3 * lean - 0.36) - out * width * 0.2, toe, spur, "rock", 0.03 + far, 0.25 + far, M.Slate, 1)
+		facet(toe, foot + side * width * (0.3 * lean + 0.36) - out * width * 0.1, spur, "rock", -0.1 + far, 0.25 + far, M.Slate, 1)
+	end
+end
+for i = 1, 14 do
+	mountain((i + rng:NextNumber(-0.2, 0.2)) / 14 * math.pi * 2, rng:NextNumber(540, 600), rng:NextNumber(300, 390), rng:NextNumber(190, 290), 0.12)
+end
+for i = 1, 16 do
+	mountain((i + rng:NextNumber(-0.25, 0.25)) / 16 * math.pi * 2, rng:NextNumber(370, 420), rng:NextNumber(150, 230), rng:NextNumber(85, 150), 0)
+end
+
+-- Invisible wall so players stay near the meadow.
 for side = 0, 3 do
 	local cf = CFrame.Angles(0, side * math.pi / 2, 0) * CFrame.new(0, 20, half + 10)
-	local wall = Build.part(folder, Vector3.new(half * 2 + 22, 40, 2), cf, STONE)
+	local wall = Build.part(folder, V(half * 2 + 22, 40, 2), cf, STONE)
 	wall.Transparency, wall.CanCollide = 1, true
 end
 
-local landmark = Instance.new("Folder", folder)
-
--- Clover: an ancient silver-leaf tree.
-local function greatTree(at: Vector3)
-	local top = at + Vector3.new(4, 34, 0)
-	Build.limb(landmark, at, at + Vector3.new(-2, 18, 1), 11, BARK, Enum.Material.Wood)
-	Build.limb(landmark, at + Vector3.new(-2, 17, 1), top, 8, BARK, Enum.Material.Wood)
-	for i = 1, 9 do
-		local tip = top + Vector3.new(rng:NextNumber(-26, 26), rng:NextNumber(2, 20), rng:NextNumber(-16, 16))
-		Build.limb(landmark, top - Vector3.new(0, rng:NextNumber(0, 10), 0), tip, 2.4, BARK, Enum.Material.Wood)
-		for _ = 1, 4 do
-			local s = rng:NextNumber(10, 18)
-			Build.part(landmark, Vector3.new(s, s * 0.7, s), CFrame.new(tip + Vector3.new(rng:NextNumber(-7, 7), rng:NextNumber(-3, 6), rng:NextNumber(-7, 7))),
-				Color3.fromRGB(170, 215, 190):Lerp(Color3.fromRGB(225, 240, 235), i / 9), Enum.Material.Grass, "ball")
+-- Trees, bushes, rocks and flower drifts -----------------------------------------------------
+type Spot = { at: Vector3, normal: Vector3, scale: number, ring: number }
+local function scatter(count: number, rings: { number }, low: number, high: number): { Spot }
+	local pool: { Slope } = {}
+	for _, s in slopes do
+		if table.find(rings, s.ring) then table.insert(pool, s) end
+	end
+	local spots: { Spot } = {}
+	while #spots < count do
+		local s = pool[rng:NextInteger(1, #pool)]
+		local u, v = rng:NextNumber(), rng:NextNumber()
+		if u + v > 1 then u, v = 1 - u, 1 - v end
+		local at = s.a + (s.b - s.a) * u + (s.c - s.a) * v
+		-- Leave the landmark and the view of it open.
+		if (at - SITE).Magnitude > 74 and not (at.Z < 0 and at.Z > SITE.Z and math.abs(at.X) < 62) then
+			local n = (s.b - s.a):Cross(s.c - s.a).Unit
+			table.insert(spots, { at = at, normal = if n.Y < 0 then -n else n, scale = rng:NextNumber(low, high), ring = s.ring })
 		end
+	end
+	return spots
+end
+local treeSpots = scatter(26, { 1 }, 0.8, 1.3)
+table.move(scatter(46, { 2, 3 }, 1.1, 2), 1, 46, 27, treeSpots)
+local bushSpots = scatter(22, { 1 }, 0.7, 1.4)
+local rockSpots = scatter(16, { 1, 2 }, 0.7, 1.8)
+local driftSpots = scatter(34, { 1, 2, 3 }, 0.8, 1.5)
+
+local function blob(at: Vector3, size: Vector3, color: Color3, delay: number)
+	frost(biomeItems, Build.part(grove, size, CFrame.new(at), color, M.Grass, "ball"), delay, nil, M.Snow)
+end
+
+local function tree(look: Look, spot: Spot)
+	local s, at, d = spot.scale, spot.at, spot.ring * 0.13 + rng:NextNumber(0, 0.15)
+	local color = look.leaf:Lerp(look.leaf2, rng:NextNumber())
+	local dark = color:Lerp(Color3.new(0, 0, 0), 0.16)
+	local function up(x: number, y: number, z: number): Vector3
+		return at + V(x, y, z) * s
+	end
+	local trunk = if look.tree == "flat" then 11 else 7
+	frost(biomeItems, Build.limb(grove, at - V(0, 1, 0), up(0, trunk, 0), 1.5 * s, look.bark, M.Wood), d + 0.2, look.bark:Lerp(SNOW, 0.5))
+	-- The crown freezes from the top down.
+	if look.tree == "round" then
+		local w = rng:NextNumber(-1, 1)
+		blob(up(w, 13.5, 0), V(8, 7, 8) * s, color, d)
+		blob(up(-3, 9.5, w), V(9, 7, 9) * s, dark, d + 0.12)
+		blob(up(3.2, 9, -w), V(8.5, 6.5, 8.5) * s, dark, d + 0.12)
+	elseif look.tree == "tall" then
+		blob(up(0, 17, 0), V(4, 15, 4) * s, color, d)
+		blob(up(0, 10, 0), V(5.6, 14, 5.6) * s, dark, d + 0.12)
+	elseif look.tree == "flat" then
+		blob(up(0, 14, 0), V(9, 3.4, 9) * s, color, d)
+		blob(up(3.4, 11.5, 1), V(9, 3, 8) * s, dark, d + 0.12)
+		blob(up(-3.6, 10.5, -1), V(8, 2.8, 9) * s, dark, d + 0.12)
+	else
+		blob(up(0, 17, 0), V(3.6, 9, 3.6) * s, color, d)
+		blob(up(0, 12, 0), V(7.4, 6, 7.4) * s, color, d + 0.06)
+		blob(up(0, 7.5, 0), V(10.5, 6, 10.5) * s, dark, d + 0.12)
 	end
 end
 
--- Poppy: a ruined bell arch.
-local function bellArch(at: Vector3)
+local function plantGrove(index: number)
+	local look, biome = LOOKS[index], Config.Biomes[index]
+	for _, spot in treeSpots do tree(look, spot) end
+	for _, spot in bushSpots do
+		local s = spot.scale
+		blob(spot.at + V(0, 0.8 * s, 0), V(6, 4, 5) * s, look.leaf:Lerp(look.leaf2, rng:NextNumber()), rng:NextNumber(0, 0.15))
+	end
+	for _, spot in rockSpots do
+		local s = spot.scale
+		frost(biomeItems, Build.part(grove, V(5, 4, 3.6) * s, CFrame.new(spot.at) * CFrame.Angles(rng:NextNumber(-0.5, 0.5), rng:NextNumber(0, 6), 0.3),
+			look.rock, M.Slate), 0.1, nil, M.Snow)
+	end
+	-- Wide drifts of this meadow's flower, seen from afar, lying flat on the slope.
+	for _, spot in driftSpots do
+		local w = 15 * spot.scale
+		local front = spot.normal:Cross(V(1, 0, 0)).Unit
+		local cf = CFrame.fromMatrix(spot.at, spot.normal:Cross(front), spot.normal, -front)
+		frost(biomeItems, Build.part(grove, V(w, 1.8, w * 0.6), cf, biome.head:Lerp(look.grass, 0.25), M.Grass, "ball"),
+			0.1 + spot.ring * 0.12, nil, M.Snow)
+	end
+end
+
+-- Landmarks ----------------------------------------------------------------------------------
+type Mover = { hub: CFrame, parts: { BasePart }, offsets: { CFrame }, angle: number, step: (number, number, number, number) -> number }
+local movers: { Mover } = {}
+local emitters: { ParticleEmitter } = {}
+
+local function keep(p: BasePart, delay: number, cold: Color3?): BasePart
+	p.CastShadow = true
+	frost(biomeItems, p, delay, cold or p.Color:Lerp(rgb(190, 224, 255), 0.7)) -- keeps a hint of its own colour under the ice
+	return p
+end
+local function block(size: Vector3, cf: CFrame, color: Color3, material: Enum.Material, delay: number, shape: string?): BasePart
+	return keep(Build.part(landmark, size, cf, color, material, shape), delay)
+end
+local function pole(a: Vector3, b: Vector3, width: number, color: Color3, material: Enum.Material, delay: number): BasePart
+	return keep(Build.limb(landmark, a, b, width, color, material), delay)
+end
+local function tri(a: Vector3, b: Vector3, c: Vector3, color: Color3, material: Enum.Material, delay: number, cold: Color3?, thick: number?): { BasePart }
+	local parts = Build.triangle(landmark, a, b, c, color, material, thick)
+	for _, p in parts do keep(p, delay, cold) end
+	return parts
+end
+local function glow(at: Vector3, size: Vector3, color: Color3, delay: number, light: number?): BasePart
+	local p = Build.part(landmark, size, CFrame.new(at), color, M.Neon, "ball")
+	local item = frost(biomeItems, p, delay, GLOW_ICE)
+	if light then
+		local l = Instance.new("PointLight")
+		l.Range, l.Brightness, l.Color = 60, light, color
+		l.Parent = p
+		item.light = l
+	end
+	return p
+end
+local function sparks(host: BasePart, color: Color3, rate: number, speed: number)
+	local e = Instance.new("ParticleEmitter")
+	e.Rate, e.Lifetime, e.Speed = rate, NumberRange.new(3, 6), NumberRange.new(speed * 0.5, speed)
+	e.SpreadAngle, e.Size = Vector2.new(35, 35), NumberSequence.new(1.1, 0)
+	e.Color, e.LightEmission, e.LightInfluence = ColorSequence.new(color), 1, 0
+	e:SetAttribute("Rate", rate)
+	e.Parent = host
+	table.insert(emitters, e)
+end
+-- Turns parts around the hub's Z axis. step(angle, dt, clock, progress) gives the new angle.
+local function mover(hub: CFrame, parts: { BasePart }, step: (number, number, number, number) -> number)
+	local offsets = {}
+	for i, p in parts do offsets[i] = hub:ToObjectSpace(p.CFrame) end
+	table.insert(movers, { hub = hub, parts = parts, offsets = offsets, angle = 0, step = step })
+end
+local function pool(at: Vector3, width: number, color: Color3)
+	local p = Build.disc(landmark, at + V(0, 0.05, 0), width, 0.3, color, M.SmoothPlastic)
+	p.Reflectance = 0.25
+	frost(biomeItems, p, 0.35, ICE)
+end
+
+-- Cloverdown: the Lantern Elder, an ancient tree on two legs you can see through, hung with lanterns.
+local function lanternElder(at: Vector3)
+	local fork = at + V(0, 27, 0)
+	local crown = at + V(3, 46, 0)
 	for _, side in { -1, 1 } do
-		for k = 0, 6 do
-			Build.part(landmark, Vector3.new(8, 5, 8), CFrame.new(at + Vector3.new(side * 13, 2.5 + k * 5, 0)) * CFrame.Angles(0, rng:NextNumber(-0.12, 0.12), 0),
-				STONE:Lerp(Color3.fromRGB(150, 130, 120), rng:NextNumber()), Enum.Material.Brick)
+		pole(at + V(side * 17, -1, 2), at + V(side * 12, 13, 0), 8.5, BARK, M.Wood, 0.6)
+		pole(at + V(side * 12.6, 11, 0), fork, 9.5, BARK, M.Wood, 0.58)
+		for k = -1, 1 do -- roots
+			pole(at + V(side * 16, 4, 2), at + V(side * (27 - math.abs(k) * 4), -1, k * 13), 3.6, BARK, M.Wood, 0.62)
 		end
 	end
-	Build.part(landmark, Vector3.new(38, 6, 9), CFrame.new(at + Vector3.new(0, 38, 0)), STONE, Enum.Material.Slate)
-	Build.limb(landmark, at + Vector3.new(0, 35, 0), at + Vector3.new(0, 30, 0), 1, BARK)
-	Build.part(landmark, Vector3.new(11, 12, 11), CFrame.new(at + Vector3.new(0, 25, 0)), Color3.fromRGB(176, 128, 60), Enum.Material.Metal, "ball")
+	block(V(17, 15, 14), CFrame.new(fork), BARK, M.Wood, 0.55, "ball")
+	pole(fork, crown, 11, BARK, M.Wood, 0.55)
+	local lanterns = 0
+	for i = 0, 8 do
+		local a = i / 9 * math.pi * 2 + 0.3
+		local tip = crown + V(math.cos(a) * 27, 4 + (i % 3) * 7, math.sin(a) * 18)
+		pole(crown - V(0, 8, 0), tip, 3, BARK, M.Wood, 0.5)
+		for k = 1, 2 do
+			local s = rng:NextNumber(17, 23)
+			local spot = tip + V(rng:NextNumber(-6, 6), k * 5 - 5, rng:NextNumber(-6, 6))
+			block(V(s, s * 0.62, s), CFrame.new(spot), rgb(104, 164, 84):Lerp(rgb(190, 216, 120), rng:NextNumber()), M.Grass, 0.4 - k * 0.05, "ball")
+		end
+		if math.sin(a) > -0.5 then
+			lanterns += 1
+			local hang = tip - V(0, 15 + lanterns % 3 * 4, 0)
+			pole(tip, hang, 0.35, BARK, M.Wood, 0.6)
+			glow(hang, V(3.4, 4.2, 3.4), rgb(255, 206, 110), 0.65, if lanterns % 3 == 1 then 2 else nil)
+		end
+	end
+	for k = 1, 5 do
+		block(V(24, 13, 22), CFrame.new(crown + V((k - 3) * 9, 20 - math.abs(k - 3) * 3, rng:NextNumber(-4, 4))), rgb(150, 196, 104), M.Grass, 0.3, "ball")
+	end
 end
 
--- Sunflower: a lighthouse on the plain.
-local function lighthouse(at: Vector3)
+-- Redmere: the Mere Bell, a vast bronze bell in a broken arch above a red lake.
+local function mereBell(at: Vector3)
+	pool(at, 70, rgb(120, 36, 40))
+	local function stone(size: Vector3, cf: CFrame, delay: number)
+		block(size, cf * CFrame.Angles(0, rng:NextNumber(-0.09, 0.09), 0), STONE:Lerp(rgb(158, 122, 108), rng:NextNumber()), M.Slate, delay)
+	end
+	for _, side in { -1, 1 } do
+		for k = 0, 4 do
+			stone(V(11 - k * 0.4, 7.2, 11 - k * 0.4), CFrame.new(at + V(side * 25, 3 + k * 7, 0)), 0.65 - k * 0.03)
+		end
+		-- Half fallen side arches.
+		for k = 0, 2 do stone(V(7, 7, 7), CFrame.new(at + V(side * 46, 3 + k * 7, -8)), 0.6 - k * 0.03) end
+		for k = 1, if side < 0 then 3 else 2 do
+			local a = k * 0.42
+			stone(V(7, 6, 6), CFrame.new(at + V(side * (46 - 11 * (1 - math.cos(a))), 21 + 11 * math.sin(a), -8)) * CFrame.Angles(0, 0, side * a), 0.5)
+		end
+		stone(V(9, 6, 7), CFrame.new(at + V(side * 38, 1.5, 9)) * CFrame.Angles(0.3, side, 0.4), 0.6)
+	end
+	for k = 0, 12 do
+		local a = k / 12 * math.pi
+		stone(V(9, 7.4, 9), CFrame.new(at + V(math.cos(a) * 25, 37 + math.sin(a) * 25, 0)) * CFrame.Angles(0, 0, a), 0.5)
+	end
+	for k = 1, 14 do -- climbing poppies
+		local a = k / 15 * math.pi
+		block(V(5, 4, 4), CFrame.new(at + V(math.cos(a) * 28, 38 + math.sin(a) * 29, 3 + k % 3)),
+			if k % 3 == 0 then rgb(74, 108, 56) else rgb(216, 52, 46), M.Grass, 0.4, "ball")
+	end
+	local bronze = rgb(186, 128, 62)
+	local yoke = at + V(0, 58, 0)
+	local bell: { BasePart } = {}
+	local function ring(y0: number, y1: number, width: number, color: Color3)
+		table.insert(bell, pole(yoke - V(0, y0, 0), yoke - V(0, y1, 0), width, color, M.Metal, 0.7))
+	end
+	ring(0, 9, 2, STONE)
+	table.insert(bell, block(V(18, 17, 18), CFrame.new(yoke - V(0, 15, 0)), bronze, M.Metal, 0.66, "ball"))
+	ring(15, 26, 18, bronze)
+	ring(19, 20.5, 18.8, rgb(232, 180, 96))
+	ring(26, 29, 21, bronze)
+	ring(29, 31, 24, rgb(210, 150, 78))
+	table.insert(bell, glow(yoke - V(0, 33, 0), V(6, 7, 6), rgb(255, 150, 80), 0.7, 3))
+	mover(CFrame.new(yoke), bell, function(_, _, clock, t)
+		return math.sin(clock * 0.9) * 0.13 * math.clamp((0.95 - t) * 2.5, 0, 1)
+	end)
+end
+
+-- Goldenreach: the Sunmill, a windmill whose sails are the petals of a giant sunflower.
+local function sunmill(at: Vector3)
+	local plaster, timber = rgb(238, 226, 200), rgb(112, 74, 46)
 	for k = 0, 5 do
-		local w = 18 - k * 1.8
-		Build.limb(landmark, at + Vector3.new(0, k * 8, 0), at + Vector3.new(0, (k + 1) * 8, 0), w,
-			if k % 2 == 0 then Color3.fromRGB(235, 230, 220) else Color3.fromRGB(70, 90, 130), Enum.Material.Concrete)
+		pole(at + V(0, k * 9, 0), at + V(0, k * 9 + 9, 0), 29 - k * 2.3, plaster:Lerp(rgb(222, 200, 160), k % 2), M.Concrete, 0.6 - k * 0.03)
+		pole(at + V(0, k * 9 - 0.6, 0), at + V(0, k * 9 + 0.8, 0), 31 - k * 2.3, timber, M.Wood, 0.6 - k * 0.03)
 	end
-	local lamp = Build.part(landmark, Vector3.new(8, 8, 8), CFrame.new(at + Vector3.new(0, 52, 0)), Color3.fromRGB(255, 210, 120), Enum.Material.Neon, "ball")
-	local light = Instance.new("PointLight")
-	light.Range, light.Brightness, light.Color = 60, 3, lamp.Color
-	light.Parent = lamp
-	Build.part(landmark, Vector3.new(13, 6, 13), CFrame.new(at + Vector3.new(0, 58, 0)), Color3.fromRGB(70, 90, 130), Enum.Material.Metal, "ball")
+	block(V(23, 24, 23), CFrame.new(at + V(0, 54, 0)), rgb(170, 82, 48), M.Slate, 0.3, "ball")
+	block(V(8, 12, 3), CFrame.new(at + V(0, 6, 14.2)), timber, M.Wood, 0.6)
+	for k, x in { -6, 6, 0 } do
+		glow(at + V(x, if k == 3 then 27 else 19, if k == 3 then 11.6 else 11.4), V(3, 4.4, 2), rgb(255, 214, 120), 0.7, if k == 3 then 2 else nil)
+	end
+	for _, side in { -1, 1 } do -- hay stooks
+		for k = 0, 2 do block(V(9, 8, 9), CFrame.new(at + V(side * (26 + k * 8), 3, 8 - k * 7)), rgb(222, 180, 82), M.Grass, 0.45, "ball") end
+	end
+	local hub = CFrame.new(at + V(0, 55, 17))
+	pole(at + V(0, 55, 0), hub.Position, 4, timber, M.Wood, 0.6)
+	local sails: { BasePart } = {}
+	for i = 0, 9 do
+		local a = i / 10 * math.pi * 2
+		local dir, side = V(math.cos(a), math.sin(a), 0), V(-math.sin(a), math.cos(a), 0)
+		local z = V(0, 0, if i % 2 == 0 then 0.6 else -0.6)
+		local root, tip = hub.Position + dir * 5 + z, hub.Position + dir * 37 + z
+		local wide = hub.Position + dir * 21 + z
+		local gold = if i % 2 == 0 then rgb(255, 204, 52) else rgb(246, 172, 34)
+		for s = -1, 1, 2 do
+			table.move(tri(root, tip, wide + side * s * 7.5 + V(0, 0, 2), gold, M.Fabric, 0.62), 1, 2, #sails + 1, sails)
+		end
+		table.insert(sails, pole(hub.Position, hub.Position + dir * 34 + z - V(0, 0, 0.8), 1, timber, M.Wood, 0.62))
+	end
+	table.insert(sails, block(V(15, 15, 5), hub, rgb(96, 58, 28), M.Fabric, 0.68, "ball"))
+	table.insert(sails, block(V(8, 8, 6.4), hub, rgb(150, 98, 40), M.Fabric, 0.68, "ball"))
+	-- The mill slows with the cold and stands still once frozen.
+	mover(hub, sails, function(angle, dt, _, t)
+		return angle + dt * 0.45 * math.clamp((0.92 - t) * 1.6, 0, 1)
+	end)
 end
 
--- Lavender: a ring of violet crystals.
-local function crystals(at: Vector3)
+-- A four sided crystal: base corners around the foot, one leaning tip.
+local function spire(foot: Vector3, tip: Vector3, width: number, a: Color3, b: Color3, delay: number)
+	for k = 0, 3 do
+		local p, q = k * math.pi / 2 + 0.5, (k + 1) * math.pi / 2 + 0.5
+		tri(foot + V(math.cos(p) * width, 0, math.sin(p) * width), foot + V(math.cos(q) * width, 0, math.sin(q) * width), tip,
+			if k % 2 == 0 then a else b, M.SmoothPlastic, delay, if k % 2 == 0 then SNOW else ICE, 0.8)
+	end
+end
+
+-- Violet Hollow: the Moon Gate, a turning ring of amethyst around a captive moon.
+local function moonGate(at: Vector3)
+	local deep, pale = rgb(112, 76, 190), rgb(182, 146, 246)
+	local hub = CFrame.new(at + V(0, 42, 0))
+	local moon = glow(hub.Position, V(24, 24, 24), rgb(236, 208, 255), 0.7, 4)
+	sparks(moon, rgb(220, 180, 255), 7, 5)
+	local ring: { BasePart } = {}
+	for i = 0, 23 do
+		local a = i / 24 * math.pi * 2
+		local cf = hub * CFrame.Angles(0, 0, a) * CFrame.new(29, 0, 0) * CFrame.Angles(0, math.pi / 4, 0)
+		local big = i % 3 == 0
+		local p = block(if big then V(7, 6.6, 7) else V(4, 6.6, 4), cf, if big then pale else deep, M.SmoothPlastic, 0.45 + i % 4 * 0.05)
+		p.Reflectance = 0.12
+		table.insert(ring, p)
+		if big then table.insert(ring, glow((cf * CFrame.new(3, 0, 3)).Position, V(2.2, 2.2, 2.2), rgb(224, 186, 255), 0.6)) end
+	end
+	mover(hub, ring, function(angle, dt, _, t) return angle + dt * 0.12 * math.clamp((1 - t) * 1.5, 0.08, 1) end)
 	for i = -4, 4 do
-		local base = at + Vector3.new(i * 7, 0, math.abs(i) * 3)
-		local h = 46 - math.abs(i) * 8 + rng:NextNumber(-3, 3)
-		local tip = base + Vector3.new(i * 2.5, h, rng:NextNumber(-4, 4))
-		local p = Build.limb(landmark, base, tip, 6 - math.abs(i) * 0.6, Color3.fromRGB(160, 130, 240), Enum.Material.Glass)
-		p.Transparency = 0.2
-		Build.part(landmark, Vector3.new(3, 3, 3), CFrame.new(tip), Color3.fromRGB(215, 195, 255), Enum.Material.Neon, "ball")
-	end
-end
-
--- Foxglove: giant glowing mushrooms of the fen.
-local function mushrooms(at: Vector3)
-	for i, x in { -30, -6, 22, 40 } do
-		local h = ({ 24, 46, 32, 18 })[i]
-		local base = at + Vector3.new(x, 0, rng:NextNumber(-10, 10))
-		Build.limb(landmark, base, base + Vector3.new(0, h, 0), h * 0.16, Color3.fromRGB(225, 220, 205))
-		Build.part(landmark, Vector3.new(h * 0.85, h * 0.3, h * 0.85), CFrame.new(base + Vector3.new(0, h, 0)),
-			Color3.fromRGB(70, 160, 160), Enum.Material.SmoothPlastic, "ball")
-		for k = 0, 5 do
-			local a = k / 6 * math.pi * 2
-			Build.part(landmark, Vector3.new(2, 1, 2), CFrame.new(base + Vector3.new(math.cos(a) * h * 0.3, h + h * 0.1, math.sin(a) * h * 0.3)),
-				Color3.fromRGB(170, 255, 230), Enum.Material.Neon, "ball")
+		if i ~= 0 then
+			local n = math.abs(i)
+			local foot = at + V(i * 9 + (if i > 0 then 3 else -3), -1, 4 - n * 2)
+			spire(foot, foot + V(i * 3.4, ({ 17, 30, 46, 26 })[n], rng:NextNumber(-3, 3)), 5 + n % 3, deep, pale, 0.4 + n * 0.05)
 		end
 	end
+	pool(at, 40, rgb(84, 62, 130))
 end
 
--- Emberbloom: the last bonfire of summer.
-local function bonfire(at: Vector3)
-	for i = 0, 7 do
-		local a = i / 8 * math.pi * 2
-		Build.limb(landmark, at + Vector3.new(math.cos(a) * 16, 0, math.sin(a) * 16), at + Vector3.new(0, 24, 0), 3.5, BARK, Enum.Material.Wood)
+-- Foxglove Fen: the Great Foxglove, a bending stem taller than towers with lamplit bells.
+local function greatFoxglove(at: Vector3)
+	pool(at, 66, rgb(24, 58, 56))
+	local green = rgb(64, 124, 84)
+	local function stem(foot: Vector3, tall: number, bend: number, bells: number, s: number, lit: boolean)
+		local function along(u: number): Vector3
+			return foot + V(bend * u * u * u, tall * u - math.abs(bend) * 0.25 * u ^ 6, 0)
+		end
+		for k = 0, 8 do
+			pole(along(k / 9), along((k + 1) / 9), (6 - k * 0.52) * s, green, M.Grass, 0.62 - k * 0.03)
+		end
+		for k = 1, bells do
+			local u = 0.24 + 0.68 * (k - 1) / (bells - 1)
+			local size = (1.25 - u * 0.75) * s
+			local a = (k % 3 - 1) * 1.05 + math.pi / 2 -- facing the meadow: left, middle, right
+			local out = V(math.cos(a), 0, math.sin(a))
+			local top = along(u) + out * 2 * s
+			local dir = (out * 0.75 - V(0, 1, 0)).Unit
+			local pink = rgb(232, 98, 168):Lerp(rgb(255, 176, 214), u)
+			local delay = 0.6 - u * 0.25
+			block(V(8, 8, 8) * size, CFrame.new(top + dir * 3 * size), pink, M.SmoothPlastic, delay, "ball")
+			pole(top + dir * 3 * size, top + dir * 11 * size, 8 * size, pink, M.SmoothPlastic, delay)
+			pole(top + dir * 11 * size, top + dir * 12.6 * size, 11 * size, rgb(255, 206, 230), M.SmoothPlastic, delay)
+			glow(top + dir * 12.6 * size, V(7, 7, 7) * size, rgb(255, 226, 150), delay + 0.1, if lit and k % 5 == 2 then 2 else nil)
+		end
+		for k = 0, 2 do
+			block(V(3, 4, 3) * s * (1 - k * 0.2), CFrame.new(along(0.95 + k * 0.03)), rgb(170, 200, 130), M.SmoothPlastic, 0.3, "ball")
+		end
 	end
-	local core = Build.part(landmark, Vector3.new(14, 26, 14), CFrame.new(at + Vector3.new(0, 14, 0)), Color3.fromRGB(255, 120, 30), Enum.Material.Neon, "ball")
-	local fire = Instance.new("Fire")
-	fire.Size, fire.Heat = 30, 25
-	fire.Parent = core
-	local light = Instance.new("PointLight")
-	light.Range, light.Brightness, light.Color = 60, 4, core.Color
-	light.Parent = core
+	stem(at + V(-4, 0, 0), 92, 20, 15, 1.15, true)
+	stem(at + V(-27, 0, -6), 54, -13, 7, 0.7, false)
+	stem(at + V(26, 0, -4), 44, 11, 6, 0.62, false)
+	for k = 0, 6 do -- broad leaves around the foot
+		local a = k / 7 * math.pi * 2 + 0.4
+		local out, side = V(math.cos(a), 0, math.sin(a)), V(-math.sin(a), 0, math.cos(a))
+		local foot, tip = at + V(-4, 1, 0), at + V(-4, 7 + k % 2 * 6, 0) + out * 25
+		tri(foot, tip, foot + out * 12 + side * 7 + V(0, 9, 0), green, M.Grass, 0.55)
+		tri(foot, tip, foot + out * 12 - side * 7 + V(0, 9, 0), rgb(48, 100, 70), M.Grass, 0.55)
+	end
+	local haze = Build.part(landmark, V(50, 2, 40), CFrame.new(at + V(0, 3, 0)), green)
+	haze.Transparency = 1
+	sparks(haze, rgb(170, 255, 210), 12, 6)
 end
 
-function Scenery.load(biomeIndex: number)
-	landmark:ClearAllChildren()
-	soil.Color = (Config.Biomes[biomeIndex] or Config.Biomes[1]).ground
-	local at = Vector3.new(0, 0, -(half + 55))
-	local builders = { greatTree, bellArch, lighthouse, crystals, mushrooms, bonfire }
-	builders[biomeIndex](at)
+-- Emberbloom: the Last Ember, a colossal fire lily among black basalt. Its heart turns to ice.
+local function lastEmber(at: Vector3)
+	local heart = glow(at + V(0, 27, 0), V(21, 28, 21), rgb(255, 150, 44), 0.7, 5)
+	sparks(heart, rgb(255, 160, 60), 26, 17)
+	glow(at + V(0, 44, 0), V(9, 20, 9), rgb(255, 214, 110), 0.7)
+	pole(at, at + V(0, 15, 0), 12, rgb(50, 34, 34), M.Slate, 0.6)
+	local function petal(a: number, reach: number, tall: number, wide: number, one: Color3, two: Color3, delay: number)
+		local out, side = V(math.cos(a), 0, math.sin(a)), V(-math.sin(a), 0, math.cos(a))
+		local root = at + V(0, 11, 0) + out * 5
+		local tip = at + V(0, tall, 0) + out * reach
+		local belly = at + V(0, 11 + (tall - 11) * 0.4, 0) + out * (reach * 0.72)
+		tri(root, belly + side * wide, tip, one, M.SmoothPlastic, delay, SNOW, 0.9)
+		tri(root, belly - side * wide, tip, two, M.SmoothPlastic, delay, ICE, 0.9)
+	end
+	for k = 0, 8 do petal(k / 9 * math.pi * 2 + 0.17, 43, 34, 13, rgb(214, 62, 26), rgb(168, 38, 24), 0.42) end
+	for k = 0, 6 do petal(k / 7 * math.pi * 2 + 0.45, 25, 60, 9.5, rgb(255, 136, 36), rgb(236, 96, 26), 0.55) end
+	for k = 0, 19 do -- basalt columns, higher towards the back
+		local a = k / 20 * math.pi * 2
+		local tall = 8 + 13 * (1 - math.sin(a)) + rng:NextNumber(-3, 5)
+		local foot = at + V(math.cos(a) * 46, 0, math.sin(a) * 33)
+		pole(foot - V(0, 1, 0), foot + V(0, tall, 0), rng:NextNumber(7, 10), rgb(56, 44, 48):Lerp(rgb(78, 60, 62), rng:NextNumber()), M.Basalt, 0.4)
+		if k % 4 == 1 then glow(foot + V(0, 1, 5), V(6, 1.6, 3), rgb(255, 96, 30), 0.6) end
+	end
 end
+
+local function enlarge()
+	for _, child in landmark:GetChildren() do
+		local p = child :: BasePart
+		p.Size *= GRAND
+		p.CFrame = p.CFrame.Rotation + SITE + (p.Position - SITE) * GRAND
+	end
+	for _, m in movers do
+		m.hub = m.hub.Rotation + SITE + (m.hub.Position - SITE) * GRAND
+		for i, p in m.parts do m.offsets[i] = m.hub:ToObjectSpace(p.CFrame) end
+	end
+end
+
+local builders: { (Vector3) -> () } = { lanternElder, mereBell, sunmill, moonGate, greatFoxglove, lastEmber }
+
+-- Public -----------------------------------------------------------------------------------
+function Scenery.load(biomeIndex: number)
+	local index = if builders[biomeIndex] then biomeIndex else 1
+	landmark:ClearAllChildren()
+	grove:ClearAllChildren()
+	table.clear(biomeItems)
+	table.clear(movers)
+	table.clear(emitters)
+	Sky.setBiome(index)
+	rng = Random.new(100 + index)
+	soil.Color = Config.Biomes[index].ground
+	local look = LOOKS[index]
+	for _, g in grounds do
+		local base = if g.tone == "grass" then look.grass elseif g.tone == "rock" then look.rock else rgb(236, 240, 246):Lerp(look.rock, 0.1)
+		g.item.warm = base:Lerp(if g.shade > 0 then Color3.new(1, 1, 1) else Color3.new(0, 0, 0), math.abs(g.shade))
+		g.item.cold = g.item.warm:Lerp(SNOW, if g.tone == "rock" then 0.62 else 0.84)
+	end
+	plantGrove(index)
+	builders[index](SITE)
+	enlarge()
+	for _, item in landItems do paint(item, true) end
+	for _, item in biomeItems do paint(item, true) end
+end
+
+-- Repaints a slice of the list per call, so frost costs little on any single frame.
+local cursor = 0
+local function creep()
+	local lands = #landItems
+	local total = lands + #biomeItems
+	if total == 0 then return end
+	for _ = 1, math.min(total, 40) do
+		cursor = cursor % total + 1
+		paint(if cursor <= lands then landItems[cursor] else biomeItems[cursor - lands])
+	end
+end
+
+Sky.listen(function(t: number, dt: number, clock: number)
+	progress = t
+	creep()
+	for _, m in movers do
+		local angle = m.step(m.angle, dt, clock, t)
+		if math.abs(angle - m.angle) > 1e-5 then
+			m.angle = angle
+			local root = m.hub * CFrame.Angles(0, 0, angle)
+			local frames = table.create(#m.parts)
+			for i, offset in m.offsets do frames[i] = root * offset end
+			Workspace:BulkMoveTo(m.parts, frames, Enum.BulkMoveMode.FireCFrameChanged)
+		end
+	end
+	for _, e in emitters do
+		e.Rate = (e:GetAttribute("Rate") :: number) * math.clamp((1 - t) * 2, 0, 1)
+	end
+end)
 
 return Scenery
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="26">
+        <Item class="ModuleScript" referent="27">
           <Properties>
             <string name="Name">Sky</string>
             <string name="Source"><![CDATA[--!strict
--- Mood: warm afternoon at 0 percent, clear aurora night at 100 percent. Plus falling snow.
+-- Mood. Every meadow has its own warm sky; frost turns it into that meadow's own aurora night.
+-- Also owns what drifts through the air: petals, fireflies and snow.
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Build = require(script.Parent.Build)
 
 local Sky = {}
 
+local rgb = Color3.fromRGB
 local function new(class: string, parent: Instance, props: { [string]: any }): any
 	local o = Instance.new(class)
 	for k, v in props do (o :: any)[k] = v end
@@ -3093,78 +4432,226 @@ local function new(class: string, parent: Instance, props: { [string]: any }): a
 	return o
 end
 
+-- Number and colour pairs are { warm, frozen }.
+type Mood = {
+	clock: { number }, bright: { number }, density: { number }, haze: { number }, cover: { number }, saturation: { number },
+	air: { Color3 }, decay: { Color3 }, ambient: { Color3 }, tint: { Color3 },
+	aurora: { Color3 }, firefly: Color3,
+}
+local MOODS: { Mood } = {
+	{ -- Cloverdown: fresh spring afternoon, green aurora
+		clock = { 13.6, 22.6 }, bright = { 2.7, 1.7 }, density = { 0.24, 0.3 }, haze = { 0.8, 1.1 }, cover = { 0.55, 0.25 }, saturation = { 0.16, 0.04 },
+		air = { rgb(206, 228, 240), rgb(120, 175, 205) }, decay = { rgb(150, 190, 205), rgb(26, 52, 86) },
+		ambient = { rgb(134, 136, 122), rgb(84, 118, 160) }, tint = { rgb(255, 250, 236), rgb(214, 236, 252) },
+		aurora = { rgb(70, 255, 170), rgb(70, 160, 255) }, firefly = rgb(255, 236, 140) },
+	{ -- Redmere: heavy red sunset, rose aurora
+		clock = { 17.1, 23.2 }, bright = { 2.5, 1.6 }, density = { 0.32, 0.32 }, haze = { 2.0, 1.3 }, cover = { 0.66, 0.3 }, saturation = { 0.2, 0.05 },
+		air = { rgb(255, 188, 156), rgb(150, 150, 205) }, decay = { rgb(226, 92, 74), rgb(52, 34, 88) },
+		ambient = { rgb(146, 118, 112), rgb(98, 104, 160) }, tint = { rgb(255, 236, 224), rgb(230, 230, 255) },
+		aurora = { rgb(255, 90, 150), rgb(130, 100, 255) }, firefly = rgb(255, 170, 110) },
+	{ -- Goldenreach: honey light, clear gold and green aurora
+		clock = { 15.8, 22.9 }, bright = { 3.0, 1.8 }, density = { 0.26, 0.27 }, haze = { 1.6, 0.9 }, cover = { 0.4, 0.18 }, saturation = { 0.18, 0.05 },
+		air = { rgb(255, 222, 160), rgb(130, 170, 215) }, decay = { rgb(240, 160, 80), rgb(28, 48, 96) },
+		ambient = { rgb(150, 132, 100), rgb(88, 114, 164) }, tint = { rgb(255, 245, 220), rgb(218, 234, 255) },
+		aurora = { rgb(200, 255, 110), rgb(50, 220, 200) }, firefly = rgb(255, 214, 90) },
+	{ -- Violet Hollow: lilac dusk, violet aurora
+		clock = { 17.6, 23.6 }, bright = { 2.3, 1.6 }, density = { 0.35, 0.33 }, haze = { 1.8, 1.4 }, cover = { 0.5, 0.2 }, saturation = { 0.14, 0.08 },
+		air = { rgb(226, 196, 240), rgb(140, 140, 220) }, decay = { rgb(178, 120, 200), rgb(40, 30, 100) },
+		ambient = { rgb(134, 118, 150), rgb(98, 100, 172) }, tint = { rgb(252, 238, 255), rgb(226, 226, 255) },
+		aurora = { rgb(170, 100, 255), rgb(90, 220, 255) }, firefly = rgb(220, 180, 255) },
+	{ -- Foxglove Fen: green mist, teal aurora
+		clock = { 16.6, 22.4 }, bright = { 2.1, 1.6 }, density = { 0.42, 0.36 }, haze = { 2.6, 1.8 }, cover = { 0.75, 0.32 }, saturation = { 0.1, 0.04 },
+		air = { rgb(196, 226, 204), rgb(110, 175, 195) }, decay = { rgb(110, 160, 140), rgb(16, 56, 78) },
+		ambient = { rgb(112, 132, 120), rgb(80, 124, 152) }, tint = { rgb(240, 255, 244), rgb(212, 242, 250) },
+		aurora = { rgb(40, 255, 220), rgb(255, 120, 210) }, firefly = rgb(170, 255, 200) },
+	{ -- Emberbloom: burning evening, ember red turning to ice blue
+		clock = { 17.7, 24 }, bright = { 2.6, 1.7 }, density = { 0.38, 0.3 }, haze = { 2.4, 1.2 }, cover = { 0.7, 0.15 }, saturation = { 0.22, 0.06 },
+		air = { rgb(255, 164, 110), rgb(126, 162, 226) }, decay = { rgb(206, 62, 36), rgb(20, 34, 92) },
+		ambient = { rgb(150, 108, 92), rgb(88, 108, 176) }, tint = { rgb(255, 232, 212), rgb(216, 230, 255) },
+		aurora = { rgb(255, 120, 70), rgb(80, 190, 255) }, firefly = rgb(255, 140, 50) },
+}
+
 Lighting:ClearAllChildren()
 local atmosphere = new("Atmosphere", Lighting, { Density = 0.28, Haze = 1.4, Glare = 0.2 })
 local grade = new("ColorCorrectionEffect", Lighting, {})
 new("BloomEffect", Lighting, { Intensity = 0.5, Size = 28, Threshold = 1.3 })
 new("SunRaysEffect", Lighting, { Intensity = 0.06, Spread = 0.7 })
 new("Sky", Lighting, { StarCount = 5000 })
+local terrain = Workspace:WaitForChild("Terrain")
+local clouds = terrain:FindFirstChildOfClass("Clouds") or new("Clouds", terrain, {})
+clouds.Density = 0.5
 
 local folder = new("Folder", Workspace, { Name = "SkyFx" })
-local aurora: { BasePart } = {}
-for band = 1, 3 do
-	for i = 0, 27 do
-		local a = math.rad(-95 + i * 7) + band * 0.5
-		local r = 420 + band * 40
-		local pos = Vector3.new(math.sin(a) * r, 150 + band * 28 + math.sin(i * 0.7) * 22, -math.cos(a) * r)
-		local p = Build.part(folder, Vector3.new(r * math.rad(7.4), 60, 1), CFrame.lookAt(pos, Vector3.new(0, pos.Y, 0)),
-			Color3.fromRGB(70, 255, 190):Lerp(Color3.fromRGB(150, 110, 255), (band - 1) / 2), Enum.Material.Neon)
-		p.Transparency = 1
-		p:SetAttribute("Phase", i * 0.45 + band)
-		p:SetAttribute("Y", pos.Y)
-		table.insert(aurora, p)
+local rng = Random.new(21)
+
+-- Aurora: two winding curtains of tall soft light rays (beams, so no parts and no hard edges).
+type Ray = { beam: Beam, low: Attachment, high: Attachment, at: Vector3, tall: number, phase: number, blend: number }
+local rays: { Ray } = {}
+local auroraRoot = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, 0, 0), Color3.new(1, 1, 1))
+auroraRoot.Transparency = 1
+for band = 0, 1 do
+	for i = 0, 17 do
+		local a = math.rad(-100 + i * 11.5 + band * 14)
+		local r = 470 + band * 90 + math.sin(i * 0.9 + band * 2) * 45
+		local at = Vector3.new(math.sin(a) * r, 165 + band * 70 + math.sin(i * 0.6 + band) * 24, -math.cos(a) * r)
+		local low = new("Attachment", auroraRoot, { Position = at })
+		local high = new("Attachment", auroraRoot, { Position = at + Vector3.new(0, 150, 0) })
+		local beam = new("Beam", auroraRoot, {
+			Attachment0 = low, Attachment1 = high, Width0 = 120, Width1 = 150, FaceCamera = true, Segments = 8,
+			LightEmission = 1, LightInfluence = 0, Enabled = false,
+		})
+		table.insert(rays, { beam = beam, low = low, high = high, at = at, tall = rng:NextNumber(120, 210), phase = i * 0.55 + band * 2, blend = i / 17 })
 	end
 end
 
 local snowAnchor = Build.part(folder, Vector3.new(90, 1, 90), CFrame.new(0, 30, 0), Color3.new(1, 1, 1))
 snowAnchor.Transparency = 1
 local snow = new("ParticleEmitter", snowAnchor, {
-	Rate = 0, Lifetime = NumberRange.new(6, 8), Speed = NumberRange.new(4, 7), EmissionDirection = Enum.NormalId.Bottom,
-	Size = NumberSequence.new(0.18), SpreadAngle = Vector2.new(15, 15), LightEmission = 0.6,
+	Rate = 0, Lifetime = NumberRange.new(5, 7), Speed = NumberRange.new(4, 7), EmissionDirection = Enum.NormalId.Bottom,
+	Size = NumberSequence.new(0.2), SpreadAngle = Vector2.new(15, 15), LightEmission = 0.6,
 	Acceleration = Vector3.new(1, 0, 0.5),
 })
 
+local flyAnchor = Build.part(folder, Vector3.new(80, 7, 80), CFrame.new(0, 5, 0), Color3.new(1, 1, 1))
+flyAnchor.Transparency = 1
+local fireflies = new("ParticleEmitter", flyAnchor, {
+	Rate = 0, Lifetime = NumberRange.new(3, 5), Speed = NumberRange.new(0.4, 1.4), SpreadAngle = Vector2.new(180, 180),
+	Shape = Enum.ParticleEmitterShape.Box, ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume,
+	Size = NumberSequence.new(0.45), LightEmission = 1, LightInfluence = 0,
+	Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.25, 0.1), NumberSequenceKeypoint.new(0.5, 0.7),
+		NumberSequenceKeypoint.new(0.75, 0.1), NumberSequenceKeypoint.new(1, 1),
+	}),
+})
+
+-- Petals are a few real parts that wrap around the camera while they fall.
+local PETALS, REACH, DROP = 26, 34, 20
+local petals: { BasePart } = {}
+local petalSeeds: { Vector3 } = {}
+local petalFrames: { CFrame } = {}
+for i = 1, PETALS do
+	petals[i] = Build.part(folder, Vector3.new(0.42, 0.06, 0.28), CFrame.new(0, -60, 0), Color3.new(1, 1, 1), nil, "ball")
+	petalSeeds[i] = Vector3.new(rng:NextNumber(0, REACH * 2), rng:NextNumber(0, DROP), rng:NextNumber(0, REACH * 2))
+	petalFrames[i] = CFrame.new(0, -60, 0)
+end
+
+local function movePetals(clock: number, camera: Vector3, t: number)
+	local shownCount = math.ceil(PETALS * math.clamp(1.15 - t * 1.3, 0, 1))
+	for i = 1, PETALS do
+		if i <= shownCount then
+			local seed = petalSeeds[i]
+			local x = (seed.X + clock * 2.4 + math.sin(clock + i) * 1.5 - camera.X) % (REACH * 2) - REACH
+			local z = (seed.Z + clock * 1.1 + math.cos(clock * 0.8 + i) * 1.5 - camera.Z) % (REACH * 2) - REACH
+			local y = (seed.Y - clock * (1.1 + i % 5 * 0.15)) % DROP
+			petalFrames[i] = CFrame.new(camera.X + x, y, camera.Z + z) * CFrame.Angles(clock * 1.3 + i, i, math.sin(clock * 1.7 + i))
+		else
+			petalFrames[i] = CFrame.new(0, -60, 0)
+		end
+	end
+	Workspace:BulkMoveTo(petals, petalFrames, Enum.BulkMoveMode.FireCFrameChanged)
+end
+
 local shown = 0
 local target = 0
+local goal = Config.Biomes[1].goal
+local mood = MOODS[1]
+local listeners: { (number, number, number) -> () } = {}
+
 function Sky.setProgress(p: number)
-	target = math.clamp(p, 0, 1)
+	target = math.clamp(p / goal, 0, 1) -- full night exactly when the meadow is won
 end
 
-local function mix(a: Color3, b: Color3, t: number): Color3
-	return a:Lerp(b, t)
+-- Runs every frame with the smoothed progress: callback(progress, dt, clock).
+function Sky.listen(callback: (number, number, number) -> ())
+	table.insert(listeners, callback)
 end
 
-local accumulator = 0
+-- Values glide towards the current mood, so changing meadow never snaps.
+local now: { [string]: any } = {}
+local function glide(key: string, pair: { any }, t: number, k: number): any
+	local goal: any = if type(pair[1]) == "number" then pair[1] + (pair[2] - pair[1]) * t else pair[1]:Lerp(pair[2], t)
+	local old = now[key]
+	if old == nil then
+		now[key] = goal
+	elseif type(goal) == "number" then
+		now[key] = old + (goal - old) * k
+	else
+		now[key] = old:Lerp(goal, k)
+	end
+	return now[key]
+end
+
+function Sky.setBiome(index: number)
+	mood = MOODS[index] or MOODS[1]
+	local biome = Config.Biomes[index] or Config.Biomes[1]
+	goal = biome.goal
+	for i, p in petals do
+		p.Color = biome.head:Lerp(biome.accent, if i % 4 == 0 then 0.6 else 0.1)
+	end
+	for _, ray in rays do
+		local base = mood.aurora[1]:Lerp(mood.aurora[2], ray.blend * 0.45)
+		ray.beam.Color = ColorSequence.new(base, mood.aurora[2])
+	end
+end
+Sky.setBiome(1)
+
+local function paintAurora(clock: number, t: number)
+	local strength = math.clamp((t - 0.4) / 0.55, 0, 1)
+	for _, ray in rays do
+		ray.beam.Enabled = strength > 0.01
+		if strength > 0.01 then
+			local wave = math.sin(clock * 0.35 + ray.phase)
+			local alpha = strength * (0.3 + 0.2 * math.sin(clock * 0.7 + ray.phase * 1.7))
+			local at = ray.at + Vector3.new(wave * 14, math.sin(clock * 0.25 + ray.phase) * 10, 0)
+			ray.low.Position = at
+			ray.high.Position = at + Vector3.new(wave * 22, ray.tall + wave * 24, 0)
+			ray.beam.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.14, 1 - alpha),
+				NumberSequenceKeypoint.new(0.45, 1 - alpha * 0.55), NumberSequenceKeypoint.new(1, 1),
+			})
+		end
+	end
+end
+
+local accumulator = 1
 function Sky.update(dt: number, clock: number, camera: Vector3)
 	shown += (target - shown) * math.min(1, dt * 1.5)
 	local t = shown
+	for _, callback in listeners do callback(t, dt, clock) end
+	movePetals(clock, camera, t)
 	snowAnchor.CFrame = CFrame.new(camera.X, camera.Y + 24, camera.Z)
+	flyAnchor.CFrame = CFrame.new(camera.X, 5, camera.Z)
 	accumulator += dt
 	if accumulator < 0.1 then return end
+	local k = math.min(1, accumulator * 1.6)
 	accumulator = 0
-	Lighting.ClockTime = 15.5 + t * 7
-	Lighting.Brightness = 2.6 - t * 0.9
-	Lighting.Ambient = mix(Color3.fromRGB(110, 100, 90), Color3.fromRGB(70, 90, 140), t)
-	Lighting.OutdoorAmbient = mix(Color3.fromRGB(140, 130, 120), Color3.fromRGB(95, 125, 185), t)
-	atmosphere.Color = mix(Color3.fromRGB(255, 214, 170), Color3.fromRGB(120, 165, 220), t)
-	atmosphere.Decay = mix(Color3.fromRGB(255, 150, 100), Color3.fromRGB(30, 45, 95), t)
-	grade.TintColor = mix(Color3.fromRGB(255, 244, 230), Color3.fromRGB(215, 232, 255), t)
-	grade.Saturation = 0.15 - t * 0.1
+
+	Lighting.ClockTime = glide("clock", mood.clock, t, k) % 24
+	Lighting.Brightness = glide("bright", mood.bright, t, k)
+	local ambient: Color3 = glide("ambient", mood.ambient, t, k)
+	Lighting.OutdoorAmbient = ambient
+	Lighting.Ambient = ambient:Lerp(Color3.new(0, 0, 0), 0.22)
+	atmosphere.Density = glide("density", mood.density, t, k)
+	atmosphere.Haze = glide("haze", mood.haze, t, k)
+	atmosphere.Color = glide("air", mood.air, t, k)
+	atmosphere.Decay = glide("decay", mood.decay, t, k)
+	grade.TintColor = glide("tint", mood.tint, t, k)
+	grade.Saturation = glide("saturation", mood.saturation, t, k)
 	grade.Contrast = 0.05 + t * 0.08
-	snow.Rate = t * t * 220
-	for _, p in aurora do
-		local phase = p:GetAttribute("Phase") :: number
-		p.Transparency = 1 - math.max(0, t - 0.35) * (0.28 + 0.12 * math.sin(clock * 0.8 + phase))
-		local pos = p.Position
-		p.CFrame = p.CFrame.Rotation + Vector3.new(pos.X, (p:GetAttribute("Y") :: number) + math.sin(clock * 0.5 + phase) * 9, pos.Z)
-	end
+	clouds.Cover = glide("cover", mood.cover, t, k)
+	clouds.Color = atmosphere.Color:Lerp(Color3.new(1, 1, 1), 0.6 - t * 0.4)
+	snow.Rate = t * t * 130
+	-- Fireflies wake with the dusk and are gone once everything is frozen.
+	fireflies.Rate = 40 * math.clamp(0.2 + t * 2, 0, 1) * math.clamp((0.95 - t) * 3, 0, 1)
+	fireflies.Color = ColorSequence.new(mood.firefly:Lerp(Color3.fromRGB(170, 225, 255), t * t))
+	paintAurora(clock, t)
 end
 
 return Sky
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="27">
+        <Item class="LocalScript" referent="28">
           <Properties>
             <string name="Name">World</string>
             <string name="Source"><![CDATA[--!strict
@@ -3185,13 +4672,17 @@ end
 
 local biome = 0
 local loading = false
+local generation = 0
 local pending: { number } = {}
 
 local function loadBiome(index: number, frozen: { number }?)
+	generation += 1
+	local mine = generation
 	biome, loading = index, true
 	table.clear(pending)
 	Scenery.load(index)
 	Plants.load(index)
+	if mine ~= generation then return end -- a newer meadow started while this one loaded
 	if frozen then Plants.freeze(frozen, true) end
 	Plants.freeze(pending, true)
 	loading = false
@@ -3199,10 +4690,13 @@ end
 
 event("Snapshot").OnClientEvent:Connect(function(data)
 	Sky.setProgress(data.percent)
+	owned = 0
+	for _, level in data.levels do owned += level end
 	if data.biome ~= biome and not loading then loadBiome(data.biome, data.frozen) end
 end)
 event("Biome").OnClientEvent:Connect(function(index: number)
 	Sky.setProgress(0)
+	if biome > 0 and index > biome then Effects.complete() end
 	loadBiome(index)
 end)
 event("Froze").OnClientEvent:Connect(function(indices: { number })
@@ -3220,6 +4714,14 @@ event("Stats").OnClientEvent:Connect(function(data, percent)
 	-- Accepts either a table or positional (flakes, percent, nextCost).
 	Sky.setProgress(if type(data) == "table" then data.percent else percent)
 end)
+local owned = 0
+event("Levels").OnClientEvent:Connect(function(levels: { [string]: number })
+	local total = 0
+	for _, level in levels do total += level end
+	if total > owned then Effects.buy() end
+	owned = total
+end)
+event("Finished").OnClientEvent:Connect(function() Effects.complete() end)
 event("Helpers").OnClientEvent:Connect(Critters.set)
 event("NovaFx").OnClientEvent:Connect(function(position: Vector3, radius: number)
 	Effects.nova(position, radius)

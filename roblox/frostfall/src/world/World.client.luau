@@ -16,13 +16,17 @@ end
 
 local biome = 0
 local loading = false
+local generation = 0
 local pending: { number } = {}
 
 local function loadBiome(index: number, frozen: { number }?)
+	generation += 1
+	local mine = generation
 	biome, loading = index, true
 	table.clear(pending)
 	Scenery.load(index)
 	Plants.load(index)
+	if mine ~= generation then return end -- a newer meadow started while this one loaded
 	if frozen then Plants.freeze(frozen, true) end
 	Plants.freeze(pending, true)
 	loading = false
@@ -30,10 +34,13 @@ end
 
 event("Snapshot").OnClientEvent:Connect(function(data)
 	Sky.setProgress(data.percent)
+	owned = 0
+	for _, level in data.levels do owned += level end
 	if data.biome ~= biome and not loading then loadBiome(data.biome, data.frozen) end
 end)
 event("Biome").OnClientEvent:Connect(function(index: number)
 	Sky.setProgress(0)
+	if biome > 0 and index > biome then Effects.complete() end
 	loadBiome(index)
 end)
 event("Froze").OnClientEvent:Connect(function(indices: { number })
@@ -51,6 +58,14 @@ event("Stats").OnClientEvent:Connect(function(data, percent)
 	-- Accepts either a table or positional (flakes, percent, nextCost).
 	Sky.setProgress(if type(data) == "table" then data.percent else percent)
 end)
+local owned = 0
+event("Levels").OnClientEvent:Connect(function(levels: { [string]: number })
+	local total = 0
+	for _, level in levels do total += level end
+	if total > owned then Effects.buy() end
+	owned = total
+end)
+event("Finished").OnClientEvent:Connect(function() Effects.complete() end)
 event("Helpers").OnClientEvent:Connect(Critters.set)
 event("NovaFx").OnClientEvent:Connect(function(position: Vector3, radius: number)
 	Effects.nova(position, radius)

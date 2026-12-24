@@ -19,7 +19,7 @@ function Abilities.new(playerGui, fireNova)
 	local row = Theme.frame({
 		AnchorPoint = if touch then Vector2.new(0.5, 0) else Vector2.new(1, 1),
 		Position = if touch then UDim2.new(0.58, 0, 0, 8) else UDim2.new(1, -16, 1, -16),
-		Size = UDim2.fromOffset(#Config.Cards * (SLOT + 8), SLOT + 8),
+		Size = UDim2.fromOffset(#Config.Nodes * (SLOT + 8), SLOT + 8),
 		Parent = screen,
 	})
 	Theme.autoScale(row)
@@ -34,7 +34,7 @@ function Abilities.new(playerGui, fireNova)
 
 	local levels = {}
 	local readyAt, cooldown = 0, Config.NOVA_COOLDOWN
-	local sentAt = 0
+	local sentAt = -math.huge
 	local shades = {} -- cooldown overlays: {frame, label}
 
 	local function tryNova()
@@ -73,15 +73,15 @@ function Abilities.new(playerGui, fireNova)
 	end
 
 	local slots = {}
-	for order, card in Config.Cards do
+	for order, node in Config.Nodes do
 		local slot = Theme.panel({
-			Name = card.id,
+			Name = node.id,
 			Size = UDim2.fromOffset(SLOT, SLOT),
-			LayoutOrder = if card.id == "nova" then 100 else order,
+			LayoutOrder = if node.id == "nova" then 100 else order,
 			Visible = false,
 		}, 14)
 		slot.Parent = row
-		Theme.label({ Size = UDim2.fromScale(1, 1), Text = card.icon, TextSize = 32, Font = Theme.titleFont, Parent = slot })
+		Theme.label({ Size = UDim2.fromScale(1, 1), Text = node.icon, TextSize = 32, Font = Theme.titleFont, Parent = slot })
 		local badge = Theme.label({
 			AnchorPoint = Vector2.new(1, 1),
 			Position = UDim2.new(1, -4, 1, -2),
@@ -95,7 +95,7 @@ function Abilities.new(playerGui, fireNova)
 			ZIndex = 5,
 			Parent = slot,
 		})
-		if card.id == "nova" then
+		if node.id == "nova" then
 			addShade(slot, 14)
 			Theme.label({
 				Position = UDim2.fromOffset(5, 2),
@@ -110,7 +110,7 @@ function Abilities.new(playerGui, fireNova)
 				Parent = slot,
 			})
 		end
-		slots[card.id] = { frame = slot, badge = badge, scale = Theme.make("UIScale", { Parent = slot }) }
+		slots[node.id] = { frame = slot, badge = badge, scale = Theme.make("UIScale", { Parent = slot }) }
 	end
 
 	local touchButton
@@ -181,6 +181,9 @@ function Abilities.new(playerGui, fireNova)
 	end
 
 	function api.startCooldown(seconds)
+		if os.clock() - sentAt > 3 then
+			return -- someone else's burst
+		end
 		cooldown = seconds
 		readyAt = os.clock() + seconds
 	end

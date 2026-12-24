@@ -7,7 +7,8 @@ local modules = script.Parent
 local Theme = require(modules:WaitForChild("Theme"))
 local FirstPerson = require(modules:WaitForChild("FirstPerson"))
 local Hud = require(modules:WaitForChild("Hud"))
-local CardPicker = require(modules:WaitForChild("CardPicker"))
+local TreeScreen = require(modules:WaitForChild("TreeScreen"))
+local Aim = require(modules:WaitForChild("Aim"))
 local Abilities = require(modules:WaitForChild("Abilities"))
 local Banners = require(modules:WaitForChild("Banners"))
 
@@ -28,9 +29,12 @@ local function onOverlay()
 end
 
 local hud = Hud.new(playerGui)
-local picker = CardPicker.new(playerGui, function(cardId)
-	remote("Pick"):FireServer(cardId)
+local tree = TreeScreen.new(playerGui, hud.root, function(nodeId)
+	remote("Buy"):FireServer(nodeId)
 end, onOverlay)
+local aim = Aim.new(playerGui, function(point)
+	remote("Click"):FireServer(point)
+end)
 local abilities = Abilities.new(playerGui, function()
 	remote("Nova"):FireServer()
 end)
@@ -53,6 +57,16 @@ local banners = Banners.new(playerGui, function()
 	remote("Restart"):FireServer()
 end, onOverlay)
 
+local function showFinish(seconds)
+	tree.setBlocked(true)
+	banners.showFinish(seconds)
+end
+
+local function hideFinish()
+	tree.setBlocked(false)
+	return banners.hideFinish()
+end
+
 local function setBiome(index)
 	hud.setBiome(index)
 	if biomeShown ~= index then
@@ -66,47 +80,46 @@ remote("Snapshot").OnClientEvent:Connect(function(data)
 	levels = data.levels or {}
 	setBiome(data.biome)
 	hud.setPercent(data.percent)
-	hud.setFlakes(data.flakes, data.nextCost, true)
+	hud.setFlakes(data.flakes, true)
+	tree.setFlakes(data.flakes)
+	tree.setLevels(levels, true)
+	aim.setLevels(levels)
 	abilities.setLevels(levels, true)
 	if data.finished then
-		picker.close()
-		banners.showFinish(nil)
+		showFinish(nil)
 		return
 	end
-	banners.hideFinish()
-	if data.offer and #data.offer > 0 then
-		picker.open(data.offer, levels)
-	else
-		picker.close()
-	end
+	hideFinish()
 	if not hinted then
 		hinted = true
 		banners.showHint()
 	end
 end)
 
-remote("Stats").OnClientEvent:Connect(function(flakes, percent, nextCost)
-	hud.setFlakes(flakes, nextCost, false)
+remote("Stats").OnClientEvent:Connect(function(flakes, percent)
+	hud.setFlakes(flakes, false)
+	tree.setFlakes(flakes)
 	hud.setPercent(percent)
 end)
 
-remote("Offer").OnClientEvent:Connect(function(offer)
-	banners.hideHint()
-	picker.open(offer, levels)
+remote("ClickFx").OnClientEvent:Connect(function(_, _, cooldown)
+	aim.confirm(cooldown)
 end)
 
 remote("Levels").OnClientEvent:Connect(function(new)
 	levels = new
+	tree.setLevels(levels, false)
+	aim.setLevels(levels)
 	abilities.setLevels(levels, false)
 end)
 
 remote("Biome").OnClientEvent:Connect(function(index)
-	local restarted = banners.hideFinish()
+	local restarted = hideFinish()
 	biomeShown = nil
 	setBiome(index)
 	hud.setPercent(0)
 	if restarted or index == 1 then
-		picker.close()
+		tree.setOpen(false)
 		requestSnapshot()
 	end
 end)
@@ -116,8 +129,7 @@ remote("NovaFx").OnClientEvent:Connect(function(_, _, cooldown)
 end)
 
 remote("Finished").OnClientEvent:Connect(function(seconds)
-	picker.close()
-	banners.showFinish(seconds)
+	showFinish(seconds)
 end)
 
 requestSnapshot()

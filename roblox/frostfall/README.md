@@ -1,11 +1,12 @@
 # Frostfall
 
-You are winter. Walk blooming meadows, freeze them, earn snowflakes, pick upgrade cards.
+You are winter. Click blooming meadows to freeze them, spend snowflakes in an upgrade tree, and later
+freeze whatever you walk over.
 Six meadows, two helpers, about 30 to 45 minutes solo (simulated, not playtested).
 
 ## Play it
 1. Open `Frostfall.rbxlx` in Roblox Studio.
-2. Press Play (F5). Walk with WASD, pick cards with 1, 2, 3, burst with Q.
+2. Press Play (F5). Walk with WASD, click to freeze, Tab for upgrades, Q for Cold Snap (once bought).
 
 Saving needs a published game with Studio API access enabled; without it the game still runs.
 

@@ -40,19 +40,32 @@ Config.Biomes = {
 		ground = Color3.fromRGB(52, 32, 28), height = 3.6 },
 }
 
--- Upgrade cards. A pick is offered each time flakes reach the next cost; 3 random non-maxed cards.
-Config.Cards = {
-	{ id = "reach", name = "Long Winter", text = "Your frost reaches further", icon = "◎", max = 8 },
-	{ id = "stride", name = "North Wind", text = "You walk faster", icon = "≋", max = 6 },
-	{ id = "value", name = "Sharp Crystals", text = "Each plant gives more flakes", icon = "❄", max = 8 },
-	{ id = "fox", name = "Rime Fox", text = "A fox runs and freezes for you", icon = "🦊", max = 5 },
-	{ id = "owl", name = "Snow Owl", text = "An owl drops frost from above", icon = "🦉", max = 4 },
-	{ id = "nova", name = "Cold Snap", text = "Press Q for a burst of frost", icon = "✸", max = 5 },
-	{ id = "creep", name = "Creeping Ice", text = "Frozen plants spread the frost", icon = "✶", max = 5 },
+-- Upgrade TREE, bought with flakes (flakes are spent). Play starts with clicking; "trail" later
+-- unlocks freezing by walking. A node is buyable once `needs` reaches `needsLevel`.
+-- `col`/`row` place it in the tree UI (col -2..2, row 0 at the top).
+Config.Nodes = {
+	{ id = "touch", name = "Frost Touch", text = "Your click freezes a bigger patch", icon = "❄", max = 6, cost = 10, growth = 3.6, col = 0, row = 0 },
+	{ id = "quick", name = "Quick Breath", text = "Click again sooner", icon = "≋", max = 5, cost = 30, growth = 4, needs = "touch", needsLevel = 1, col = -1, row = 1 },
+	{ id = "value", name = "Sharp Crystals", text = "Each plant gives more flakes", icon = "◆", max = 8, cost = 50, growth = 3.6, needs = "touch", needsLevel = 1, col = 1, row = 1 },
+	{ id = "trail", name = "Frozen Footsteps", text = "Plants freeze as you walk over them", icon = "✶", max = 6, cost = 2000, growth = 2.9, needs = "touch", needsLevel = 3, col = 0, row = 2 },
+	{ id = "fox", name = "Rime Fox", text = "A fox runs and freezes for you", icon = "🦊", max = 5, cost = 350, growth = 5, needs = "quick", needsLevel = 2, col = -2, row = 2 },
+	{ id = "creep", name = "Creeping Ice", text = "Frozen plants spread the frost", icon = "✺", max = 5, cost = 600, growth = 4.6, needs = "value", needsLevel = 3, col = 2, row = 2 },
+	{ id = "stride", name = "North Wind", text = "You walk faster", icon = "➤", max = 6, cost = 700, growth = 3.7, needs = "trail", needsLevel = 1, col = -1, row = 3 },
+	{ id = "nova", name = "Cold Snap", text = "Press Q for a burst of frost", icon = "✸", max = 5, cost = 1800, growth = 4.4, needs = "trail", needsLevel = 2, col = 1, row = 3 },
+	{ id = "owl", name = "Snow Owl", text = "An owl drops frost from above", icon = "🦉", max = 4, cost = 1500, growth = 6.5, needs = "fox", needsLevel = 2, col = -2, row = 3 },
 }
 
-Config.BASE_RADIUS = 5
-Config.RADIUS_PER_LEVEL = 1.6
+Config.CLICK_RADIUS = 3.5
+Config.CLICK_RADIUS_PER_LEVEL = 1.3
+Config.CLICK_COOLDOWN = 1.1
+Config.CLICK_COOLDOWN_PER_LEVEL = 0.15 -- subtracted per level of "quick"
+Config.CLICK_RANGE = 45 -- studs from the player
+
+-- Walking aura radius; 0 until "trail" is bought.
+function Config.trailRadius(level: number): number
+	return if level <= 0 then 0 else 4 + (level - 1) * 1.6
+end
+
 Config.BASE_WALKSPEED = 16
 Config.SPEED_PER_LEVEL = 2.5
 Config.VALUE_PER_LEVEL = 0.5 -- multiplier added per level
@@ -60,22 +73,22 @@ Config.NOVA_COOLDOWN = 8
 Config.NOVA_RADIUS = 14
 Config.NOVA_RADIUS_PER_LEVEL = 4
 
-function Config.cardCost(picksSoFar: number): number
-	return math.floor(25 * 1.32 ^ picksSoFar + 10 * picksSoFar)
+function Config.nodeCost(node, level: number): number -- price of going from level to level+1
+	return math.floor(node.cost * node.growth ^ level + 0.5)
 end
 
 --[[
 NETWORK. Server creates folder ReplicatedStorage.Remotes with RemoteEvents:
   Snapshot (server -> client, on request): { biome: number, frozen: {number}, flakes: number,
-      percent: number (0..1 of current biome), levels: {[cardId]: number}, offer: {cardId}?,
-      nextCost: number, finished: boolean }
+      percent: number (0..1 of current biome), levels: {[nodeId]: number}, finished: boolean }
   Ready     (client -> server, no args): client asks for a Snapshot. Client fires it once its
       listeners are connected, and may repeat until a Snapshot arrives.
-  Froze     (server -> all): indices: {number}, source: "player"|"fox"|"owl"|"nova"|"creep"
-  Stats     (server -> all): flakes, percent, nextCost
-  Offer     (server -> all): {cardId, cardId, cardId}  (1..3 entries)
-  Pick      (client -> server): cardId
-  Levels    (server -> all): {[cardId]: number}
+  Froze     (server -> all): indices: {number}, source: "click"|"player"|"fox"|"owl"|"nova"|"creep"
+  Stats     (server -> all): flakes, percent   (positional)
+  Click     (client -> server): point: Vector3 on the ground the player is aiming at
+  ClickFx   (server -> clicking player): point: Vector3, radius: number, cooldown: number
+  Buy       (client -> server): nodeId
+  Levels    (server -> all): {[nodeId]: number}
   Biome     (server -> all): biomeIndex  (field resets, all plants alive)
   Nova      (client -> server, no args)
   NovaFx    (server -> all): position: Vector3, radius: number, cooldown: number

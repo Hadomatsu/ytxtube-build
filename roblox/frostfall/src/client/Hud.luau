@@ -1,5 +1,5 @@
 --!nonstrict
--- Top-left panel: snowflakes, meadow name, frozen percent, progress to the next card.
+-- Top-left panel: snowflakes, meadow name, frozen percent.
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -12,7 +12,7 @@ function Hud.new(playerGui)
 	local screen = Theme.screen("FrostHud", 1, false, playerGui)
 	local root = Theme.frame({
 		Position = UDim2.fromOffset(14, 10),
-		Size = UDim2.fromOffset(300, 196),
+		Size = UDim2.fromOffset(300, 204),
 		Parent = screen,
 	})
 	Theme.autoScale(root)
@@ -41,7 +41,7 @@ function Hud.new(playerGui)
 	local amountScale = Theme.make("UIScale", { Parent = amount })
 	local flakeScale = Theme.make("UIScale", { Parent = flake })
 
-	local meadow = Theme.panel({ Position = UDim2.fromOffset(0, 80), Size = UDim2.fromOffset(300, 116) }, 16)
+	local meadow = Theme.panel({ Position = UDim2.fromOffset(0, 80), Size = UDim2.fromOffset(300, 64) }, 16)
 	meadow.Parent = root
 	local name = Theme.label({
 		Position = UDim2.fromOffset(14, 8),
@@ -75,25 +75,8 @@ function Hud.new(playerGui)
 		Parent = percentBar,
 	})
 
-	local nextLabel = Theme.label({
-		Position = UDim2.fromOffset(14, 66),
-		Size = UDim2.new(1, -28, 0, 18),
-		Text = "Next card",
-		TextSize = 14,
-		TextColor3 = Theme.muted,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Parent = meadow,
-	})
-	local nextBar, setNext = Theme.bar({ Position = UDim2.fromOffset(14, 92), Size = UDim2.new(1, -28, 0, 8) }, 8)
-	nextBar.Parent = meadow
-
-	local target, shown, nextCost = 0, 0, Config.cardCost(0)
+	local target, shown = 0, 0
 	local lastPop = 0
-
-	local function refreshNext()
-		setNext(target / math.max(nextCost, 1))
-		nextLabel.Text = `Next card  {Theme.commas(math.min(target, nextCost))} / {Theme.commas(nextCost)}`
-	end
 
 	local function floatGain(gain)
 		local plus = Theme.label({
@@ -139,10 +122,9 @@ function Hud.new(playerGui)
 	end
 
 	-- instant = true for snapshots, so joining does not count up from zero.
-	function api.setFlakes(flakes, cost, instant)
+	function api.setFlakes(flakes, instant)
 		local gain = flakes - target
 		target = flakes
-		nextCost = cost or nextCost
 		if instant then
 			shown = flakes
 			amount.Text = Theme.commas(flakes)
@@ -154,11 +136,10 @@ function Hud.new(playerGui)
 			Theme.tween(flakeScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
 			floatGain(gain)
 		end
-		refreshNext()
 	end
 
 	api.setBiome(1)
-	refreshNext()
+	api.root = root
 	return api
 end
 

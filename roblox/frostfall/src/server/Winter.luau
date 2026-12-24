@@ -1,31 +1,31 @@
 --!strict
--- The game itself, free of players, remotes and services: field, flakes, cards, helpers, meadows.
+-- The game itself, free of players, remotes and services: field, flakes, upgrade tree, helpers, meadows.
 -- Main.server.luau feeds it player positions and sends out the events it collects.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Tuning = require(script.Parent.Tuning)
 
-export type Source = "player" | "fox" | "owl" | "nova" | "creep"
+export type Source = "click" | "player" | "fox" | "owl" | "nova" | "creep"
 type Fox = { position: Vector3, target: number? }
 type Owl = { position: Vector3, target: number?, wait: number }
 
 local GRID = Config.GRID
 local COUNT = GRID * GRID
+local SAVE_VERSION = 2
 local NEIGHBOURS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 
 local random = Random.new()
-local cards: { [string]: { max: number } } = {}
-for _, card in Config.Cards do
-	cards[card.id] = card
+type Node = { id: string, max: number, cost: number, growth: number, needs: string?, needsLevel: number? }
+local nodes: { [string]: Node } = {}
+for _, node in Config.Nodes do
+	nodes[node.id] = node :: any
 end
 
 local Winter = {}
 
 Winter.biome = 1
 Winter.flakes = 0
-Winter.picks = 0
 Winter.levels = {} :: { [string]: number }
-Winter.offer = nil :: { string }?
 Winter.finished = false
 Winter.seconds = 0
 Winter.frozenCount = 0
@@ -35,13 +35,12 @@ Winter.pause = nil :: number? -- seconds left before the next meadow, while the 
 type Events = {
 	froze: { [Source]: { number } },
 	stats: boolean,
-	offer: boolean,
 	levels: boolean,
 	biome: boolean,
 	finished: boolean,
 }
 local function noEvents(): Events
-	return { froze = {}, stats = false, offer = false, levels = false, biome = false, finished = false }
+	return { froze = {}, stats = false, levels = false, biome = false, finished = false }
 end
 local events = noEvents()
 
@@ -79,6 +78,7 @@ local foxes: { Fox } = {}
 local owls: { Owl } = {}
 local creepBudget = 0
 local biomeToughness = 1
+local helperPower = 1 -- fox, owl and burst keep up with part of the toughness of later meadows
 
 local function level(id: string): number
 	return Winter.levels[id] or 0
@@ -120,7 +120,17 @@ local function freeze(index: number, source: Source)
 	events.stats = true
 end
 
-local function chillAround(position: Vector3, radius: number, amount: number, source: Source)
+-- Plants closer than `sure` freeze at once however tough they are.
+-- Returns how many froze, and the closest plant that is still blooming.
+local function chillAround(
+	position: Vector3,
+	radius: number,
+	amount: number,
+	source: Source,
+	sure: number?
+): (number, number?)
+	local count = 0
+	local nearest: number?, nearestDistance = nil, math.huge
 	local reach = math.ceil(radius / Config.CELL)
 	local cx, cz = Config.indexAt(position)
 	for z = math.max(cz - reach, 0), math.min(cz + reach, GRID - 1) do
@@ -135,13 +145,17 @@ local function chillAround(position: Vector3, radius: number, amount: number, so
 					local cold = buffer.readf32(chill, offset)
 						+ amount * (1 - (1 - Tuning.RIM_POWER) * distance / radius)
 					buffer.writef32(chill, offset, cold)
-					if cold >= biomeToughness * toughness[index] then
+					if cold >= biomeToughness * toughness[index] or (sure and distance <= sure) then
 						freeze(index, source)
+						count += 1
+					elseif distance < nearestDistance then
+						nearest, nearestDistance = index, distance
 					end
 				end
 			end
 		end
 	end
+	return count, nearest
 end
 
 local function resetField()
@@ -237,7 +251,7 @@ local function stepHelpers(dt: number)
 		end
 		if target then
 			fox.position = moveTowards(fox.position, Config.cellPosition(target), Tuning.FOX_SPEED * dt)
-			chillAround(fox.position, Tuning.FOX_RADIUS, Tuning.FOX_POWER * dt, "fox")
+			chillAround(fox.position, Tuning.FOX_RADIUS, Tuning.FOX_POWER * helperPower * dt, "fox")
 		end
 	end
 	for _, owl in owls do
@@ -251,7 +265,7 @@ local function stepHelpers(dt: number)
 			local above = Config.cellPosition(target) + Vector3.new(0, Tuning.OWL_HEIGHT, 0)
 			owl.position = moveTowards(owl.position, above, Tuning.OWL_SPEED * dt)
 			if owl.wait <= 0 and (owl.position - above).Magnitude < 0.1 then
-				chillAround(owl.position, Tuning.OWL_RADIUS, Tuning.OWL_DOSE, "owl")
+				chillAround(owl.position, Tuning.OWL_RADIUS, Tuning.OWL_DOSE * helperPower, "owl")
 				owl.wait = Tuning.OWL_INTERVAL
 				owl.target = nil
 			end
@@ -271,24 +285,6 @@ local function stepCreep(dt: number)
 	end
 end
 
-local function offerIfAffordable()
-	if Winter.offer or Winter.finished or Winter.flakes < Config.cardCost(Winter.picks) then
-		return
-	end
-	local pool = {}
-	for _, card in Config.Cards do
-		if level(card.id) < card.max then
-			table.insert(pool, card.id)
-		end
-	end
-	if #pool == 0 then
-		return
-	end
-	random:Shuffle(pool)
-	Winter.offer = { pool[1], pool[2], pool[3] }
-	events.offer = true
-end
-
 local function checkGoal()
 	if Winter.pause or Winter.frozenCount < Config.Biomes[Winter.biome].goal * COUNT then
 		return
@@ -304,7 +300,6 @@ local function advance()
 	Winter.pause = nil
 	if Winter.biome >= #Config.Biomes then
 		Winter.finished = true
-		Winter.offer = nil
 		events.finished = true
 		return
 	end
@@ -315,13 +310,10 @@ local function advance()
 end
 
 local function setToughness(players: number)
-	local base = Tuning.toughness(Winter.biome, #Config.Biomes)
+	local base = Tuning.toughness(Winter.biome)
+	helperPower = (base / Tuning.toughness(1)) ^ Tuning.HELPER_KEEPS_UP
 	local extra = if Winter.biome == 1 then 0 else math.max(players - 1, 0)
 	biomeToughness = base * (1 + Tuning.COOP_TOUGHNESS * extra)
-end
-
-function Winter.radius(): number
-	return Config.BASE_RADIUS + Config.RADIUS_PER_LEVEL * level("reach")
 end
 
 function Winter.walkSpeed(): number
@@ -330,10 +322,6 @@ end
 
 function Winter.percent(): number
 	return Winter.frozenCount / COUNT
-end
-
-function Winter.nextCost(): number
-	return Config.cardCost(Winter.picks)
 end
 
 -- positions: everyone able to freeze right now. players: how many share the field.
@@ -350,16 +338,20 @@ function Winter.step(dt: number, positions: { Vector3 }, players: number)
 			advance()
 		end
 	else
-		-- Walking faster must not mean freezing less, so the wind carries the same cold per stud.
-		local power = Winter.walkSpeed() / Config.BASE_WALKSPEED
-		for _, position in positions do
-			chillAround(position, Winter.radius(), power * dt, "player")
+		local trail = level("trail")
+		if trail > 0 then
+			-- Walking faster must not mean freezing less, so the wind carries the same cold per stud.
+			local power = Winter.walkSpeed()
+				/ Config.BASE_WALKSPEED
+				* (Tuning.TRAIL_POWER + Tuning.TRAIL_POWER_PER_LEVEL * (trail - 1))
+			for _, position in positions do
+				chillAround(position, Config.trailRadius(trail), power * dt, "player", Tuning.TRAIL_SURE)
+			end
 		end
 		stepHelpers(dt)
 		stepCreep(dt)
 		checkGoal()
 	end
-	offerIfAffordable()
 end
 
 -- Returns the burst radius, or nil when the burst is not possible now.
@@ -369,36 +361,58 @@ function Winter.nova(position: Vector3): number?
 		return nil
 	end
 	local radius = Config.NOVA_RADIUS + Config.NOVA_RADIUS_PER_LEVEL * (nova - 1)
-	chillAround(position, radius, Tuning.NOVA_DOSE + Tuning.NOVA_DOSE_PER_LEVEL * (nova - 1), "nova")
+	local dose = Tuning.NOVA_DOSE + Tuning.NOVA_DOSE_PER_LEVEL * (nova - 1)
+	chillAround(position, radius, dose * helperPower, "nova")
 	checkGoal()
-	offerIfAffordable()
 	return radius
 end
 
-function Winter.pick(id: string): boolean
-	local offer = Winter.offer
-	if Winter.finished or not offer or not table.find(offer, id) then
+-- Returns the patch radius, or nil when clicking does nothing now.
+function Winter.click(point: Vector3): number?
+	if Winter.finished or Winter.pause then
+		return nil
+	end
+	local touch = level("touch")
+	local radius = Config.CLICK_RADIUS + Config.CLICK_RADIUS_PER_LEVEL * touch
+	local dose = Tuning.CLICK_DOSE + Tuning.CLICK_DOSE_PER_LEVEL * touch
+	local count, nearest = chillAround(point, radius, dose, "click")
+	if count == 0 and nearest then
+		freeze(nearest, "click") -- a click on blooming plants always pays off
+	end
+	checkGoal()
+	return radius
+end
+
+function Winter.clickCooldown(): number
+	return Config.CLICK_COOLDOWN - Config.CLICK_COOLDOWN_PER_LEVEL * level("quick")
+end
+
+function Winter.buy(id: string): boolean
+	local node = nodes[id]
+	if not node or Winter.finished or level(id) >= node.max then
 		return false
 	end
-	Winter.flakes -= Config.cardCost(Winter.picks)
-	Winter.picks += 1
+	if node.needs and level(node.needs) < (node.needsLevel or 1) then
+		return false
+	end
+	local cost = Config.nodeCost(node, level(id))
+	if Winter.flakes < cost then
+		return false
+	end
+	Winter.flakes -= cost
 	Winter.levels[id] = level(id) + 1
-	Winter.offer = nil
 	events.levels = true
 	events.stats = true
-	offerIfAffordable()
 	return true
 end
 
 function Winter.reset()
 	Winter.biome = 1
 	Winter.flakes = 0
-	Winter.picks = 0
 	Winter.levels = {}
-	for _, card in Config.Cards do
-		Winter.levels[card.id] = 0
+	for _, node in Config.Nodes do
+		Winter.levels[node.id] = 0
 	end
-	Winter.offer = nil
 	Winter.finished = false
 	Winter.seconds = 0
 	Winter.pause = nil
@@ -436,10 +450,10 @@ function Winter.helperPositions(): ({ Vector3 }, { Vector3 })
 	return ground, air
 end
 
--- Plain data for the DataStore. A finished run saves nothing to resume.
+-- Plain data for the DataStore. Version 1 had cards instead of the tree, such a run starts over. A finished run saves nothing to resume.
 function Winter.serialize(): { [string]: any }
 	if Winter.finished then
-		return { version = 1, fresh = true }
+		return { version = SAVE_VERSION, fresh = true }
 	end
 	local bits = table.create(COUNT // 4 + 1)
 	for start = 0, COUNT - 1, 4 do
@@ -452,7 +466,7 @@ function Winter.serialize(): { [string]: any }
 		table.insert(bits, string.format("%x", digit))
 	end
 	return {
-		version = 1,
+		version = SAVE_VERSION,
 		biome = Winter.biome,
 		flakes = Winter.flakes,
 		levels = table.clone(Winter.levels),
@@ -471,16 +485,15 @@ end
 
 function Winter.restore(data: any)
 	Winter.reset()
-	if type(data) ~= "table" or data.version ~= 1 or data.fresh then
+	if type(data) ~= "table" or data.version ~= SAVE_VERSION or data.fresh then
 		return
 	end
 	Winter.biome = math.floor(saneNumber(data.biome, 1, #Config.Biomes))
 	Winter.flakes = saneNumber(data.flakes, 0, 1e12)
 	Winter.seconds = saneNumber(data.seconds, 0, 1e9)
 	if type(data.levels) == "table" then
-		for id, card in cards do
-			Winter.levels[id] = math.floor(saneNumber(data.levels[id], 0, card.max))
-			Winter.picks += Winter.levels[id]
+		for id, node in nodes do
+			Winter.levels[id] = math.floor(saneNumber(data.levels[id], 0, node.max))
 		end
 	end
 	if data.grid == GRID and type(data.frozen) == "string" then

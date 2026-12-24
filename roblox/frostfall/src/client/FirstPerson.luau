@@ -16,7 +16,7 @@ function FirstPerson.new(playerGui)
 	pcall(function()
 		playerGui.ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor
 	end)
-	for _, kind in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu } do
+	for _, kind in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu, Enum.CoreGuiType.PlayerList } do
 		pcall(function()
 			StarterGui:SetCoreGuiEnabled(kind, false)
 		end)
