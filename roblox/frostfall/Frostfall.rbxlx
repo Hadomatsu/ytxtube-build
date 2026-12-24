@@ -1,0 +1,3248 @@
+<roblox version="4">
+  <Item class="ReplicatedStorage" referent="0">
+    <Properties>
+      <string name="Name">ReplicatedStorage</string>
+    </Properties>
+    <Item class="Folder" referent="1">
+      <Properties>
+        <string name="Name">Shared</string>
+      </Properties>
+      <Item class="ModuleScript" referent="2">
+        <Properties>
+          <string name="Name">Config</string>
+          <string name="Source"><![CDATA[--!strict
+-- Frostfall: shared contract. You are winter. Walk blooming meadows and freeze them.
+local Config = {}
+
+-- Field: GRID x GRID cells, centred on the world origin, ground top at y = 0.
+Config.GRID = 64
+Config.CELL = 3 -- studs
+
+function Config.cellPosition(index: number): Vector3 -- index is 1..GRID*GRID
+	local i = index - 1
+	local x, z = i % Config.GRID, i // Config.GRID
+	local half = (Config.GRID - 1) / 2
+	return Vector3.new((x - half) * Config.CELL, 0, (z - half) * Config.CELL)
+end
+
+function Config.indexAt(position: Vector3): (number, number) -- grid x, z (may be outside 0..GRID-1)
+	local half = (Config.GRID - 1) / 2
+	return math.floor(position.X / Config.CELL + half + 0.5), math.floor(position.Z / Config.CELL + half + 0.5)
+end
+
+-- Meadows, played in order. value = flakes per frozen plant. goal = share frozen to advance.
+Config.Biomes = {
+	{ id = "clover", name = "Cloverdown", value = 1, goal = 0.95,
+		stem = Color3.fromRGB(62, 130, 58), head = Color3.fromRGB(245, 245, 255), accent = Color3.fromRGB(255, 190, 60),
+		ground = Color3.fromRGB(52, 74, 40), height = 2.2 },
+	{ id = "poppy", name = "Redmere Poppies", value = 3, goal = 0.95,
+		stem = Color3.fromRGB(70, 118, 52), head = Color3.fromRGB(222, 48, 44), accent = Color3.fromRGB(40, 24, 30),
+		ground = Color3.fromRGB(70, 56, 36), height = 2.8 },
+	{ id = "sunflower", name = "Goldenreach", value = 9, goal = 0.95,
+		stem = Color3.fromRGB(90, 130, 40), head = Color3.fromRGB(255, 200, 30), accent = Color3.fromRGB(96, 56, 24),
+		ground = Color3.fromRGB(84, 62, 34), height = 4.2 },
+	{ id = "lavender", name = "Violet Hollow", value = 27, goal = 0.95,
+		stem = Color3.fromRGB(84, 120, 82), head = Color3.fromRGB(150, 108, 224), accent = Color3.fromRGB(226, 204, 255),
+		ground = Color3.fromRGB(54, 50, 66), height = 3.0 },
+	{ id = "foxglove", name = "Foxglove Fen", value = 81, goal = 0.95,
+		stem = Color3.fromRGB(46, 108, 82), head = Color3.fromRGB(238, 112, 176), accent = Color3.fromRGB(255, 226, 238),
+		ground = Color3.fromRGB(36, 58, 52), height = 4.6 },
+	{ id = "ember", name = "Emberbloom", value = 243, goal = 0.95,
+		stem = Color3.fromRGB(96, 70, 44), head = Color3.fromRGB(255, 120, 30), accent = Color3.fromRGB(255, 226, 90),
+		ground = Color3.fromRGB(52, 32, 28), height = 3.6 },
+}
+
+-- Upgrade cards. A pick is offered each time flakes reach the next cost; 3 random non-maxed cards.
+Config.Cards = {
+	{ id = "reach", name = "Long Winter", text = "Your frost reaches further", icon = "◎", max = 8 },
+	{ id = "stride", name = "North Wind", text = "You walk faster", icon = "≋", max = 6 },
+	{ id = "value", name = "Sharp Crystals", text = "Each plant gives more flakes", icon = "❄", max = 8 },
+	{ id = "fox", name = "Rime Fox", text = "A fox runs and freezes for you", icon = "🦊", max = 5 },
+	{ id = "owl", name = "Snow Owl", text = "An owl drops frost from above", icon = "🦉", max = 4 },
+	{ id = "nova", name = "Cold Snap", text = "Press Q for a burst of frost", icon = "✸", max = 5 },
+	{ id = "creep", name = "Creeping Ice", text = "Frozen plants spread the frost", icon = "✶", max = 5 },
+}
+
+Config.BASE_RADIUS = 5
+Config.RADIUS_PER_LEVEL = 1.6
+Config.BASE_WALKSPEED = 16
+Config.SPEED_PER_LEVEL = 2.5
+Config.VALUE_PER_LEVEL = 0.5 -- multiplier added per level
+Config.NOVA_COOLDOWN = 8
+Config.NOVA_RADIUS = 14
+Config.NOVA_RADIUS_PER_LEVEL = 4
+
+function Config.cardCost(picksSoFar: number): number
+	return math.floor(25 * 1.32 ^ picksSoFar + 10 * picksSoFar)
+end
+
+--[[
+NETWORK. Server creates folder ReplicatedStorage.Remotes with RemoteEvents:
+  Snapshot (server -> client, on request): { biome: number, frozen: {number}, flakes: number,
+      percent: number (0..1 of current biome), levels: {[cardId]: number}, offer: {cardId}?,
+      nextCost: number, finished: boolean }
+  Ready     (client -> server, no args): client asks for a Snapshot. Client fires it once its
+      listeners are connected, and may repeat until a Snapshot arrives.
+  Froze     (server -> all): indices: {number}, source: "player"|"fox"|"owl"|"nova"|"creep"
+  Stats     (server -> all): flakes, percent, nextCost
+  Offer     (server -> all): {cardId, cardId, cardId}  (1..3 entries)
+  Pick      (client -> server): cardId
+  Levels    (server -> all): {[cardId]: number}
+  Biome     (server -> all): biomeIndex  (field resets, all plants alive)
+  Nova      (client -> server, no args)
+  NovaFx    (server -> all): position: Vector3, radius: number, cooldown: number
+  Helpers   (server -> all, ~10/s): { foxes: {Vector3}, owls: {Vector3} }  ground / air positions
+  Finished  (server -> all): seconds: number  (last biome done)
+  Restart   (client -> server, no args): only valid when finished
+World is co-op: one shared field, flakes and upgrades per server.
+]]
+return Config
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="ServerScriptService" referent="3">
+    <Properties>
+      <string name="Name">ServerScriptService</string>
+    </Properties>
+    <Item class="Folder" referent="4">
+      <Properties>
+        <string name="Name">Server</string>
+      </Properties>
+      <Item class="Script" referent="5">
+        <Properties>
+          <string name="Name">Main</string>
+          <token name="RunContext">0</token>
+          <string name="Source"><![CDATA[--!strict
+-- Frostfall server: remotes, players, the clock and saving. The rules live in Winter.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local TICK = 0.1
+local AUTOSAVE = 90
+local LOAD_TIMEOUT = 10
+local READY_GAP = 0.5
+local RESTART_GAP = 2
+local WALL_MARGIN = 12 -- studs between the field and the invisible walls
+local TOP_SPEED_SLACK = 2.5 -- a character moving faster than this times its speed freezes nothing
+
+-- Remotes first, so clients waiting for them never see a half-filled folder for long.
+local remotes = Instance.new("Folder")
+remotes.Name = "Remotes"
+local function remote(name: string): RemoteEvent
+	local event = Instance.new("RemoteEvent")
+	event.Name = name
+	event.Parent = remotes
+	return event
+end
+local Snapshot = remote("Snapshot")
+local Ready = remote("Ready")
+local Froze = remote("Froze")
+local Stats = remote("Stats")
+local Offer = remote("Offer")
+local Pick = remote("Pick")
+local Levels = remote("Levels")
+local Biome = remote("Biome")
+local Nova = remote("Nova")
+local NovaFx = remote("NovaFx")
+local Helpers = remote("Helpers")
+local Finished = remote("Finished")
+local Restart = remote("Restart")
+remotes.Parent = ReplicatedStorage
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Winter = require(script.Parent.Winter)
+local Save = require(script.Parent.Save)
+
+-- Invisible floor, walls and spawn, so nobody falls while the client still builds the scenery.
+local function buildFloor()
+	local folder = Instance.new("Folder")
+	folder.Name = "FrostfallBounds"
+	local function solid(name: string, size: Vector3, position: Vector3)
+		local part = Instance.new("Part")
+		part.Name = name
+		part.Anchored = true
+		part.Transparency = 1
+		part.CastShadow = false
+		part.CanQuery = false
+		part.Size = size
+		part.Position = position
+		part.Parent = folder
+	end
+	local span = Config.GRID * Config.CELL + WALL_MARGIN * 2
+	solid("Floor", Vector3.new(span + 40, 8, span + 40), Vector3.new(0, -4, 0))
+	for _, side in { -1, 1 } do
+		solid("Wall", Vector3.new(4, 200, span + 8), Vector3.new(side * (span / 2 + 2), 96, 0))
+		solid("Wall", Vector3.new(span + 8, 200, 4), Vector3.new(0, 96, side * (span / 2 + 2)))
+	end
+	local spawnPoint = Instance.new("SpawnLocation")
+	spawnPoint.Name = "Spawn"
+	spawnPoint.Anchored = true
+	spawnPoint.Transparency = 1
+	spawnPoint.CanCollide = false
+	spawnPoint.CanQuery = false
+	spawnPoint.CastShadow = false
+	spawnPoint.Neutral = true
+	spawnPoint.Duration = 0
+	spawnPoint.Size = Vector3.new(12, 1, 12)
+	spawnPoint.Position = Vector3.new(0, -0.5, 0)
+	spawnPoint.Parent = folder
+	folder.Parent = workspace
+end
+buildFloor()
+
+type Session = { lastReady: number, novaReady: number, lastPosition: Vector3? }
+local sessions: { [Player]: Session } = {}
+local waiting: { [Player]: boolean } = {} -- asked for a Snapshot before the save was loaded
+local loaded = false
+local ownerId: number? = nil -- first player who joined; progress is stored under this id
+local ownerHere = false -- what friends do after the owner has left is not written over the owner's save
+local canSave = false
+local saving = false
+local lastRestart = 0
+
+local function stats()
+	Stats:FireAllClients(math.floor(Winter.flakes), Winter.percent(), Winter.nextCost())
+end
+
+local function sendSnapshot(player: Player)
+	Snapshot:FireClient(player, {
+		biome = Winter.biome,
+		frozen = Winter.frozenList(),
+		flakes = math.floor(Winter.flakes),
+		percent = Winter.percent(),
+		levels = Winter.levels,
+		offer = Winter.offer,
+		nextCost = Winter.nextCost(),
+		finished = Winter.finished,
+	})
+end
+
+local function applySpeed(player: Player)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.WalkSpeed = Winter.walkSpeed()
+	end
+end
+
+-- Everything that changed goes out in an order the clients can apply one by one.
+local function flush()
+	local events = Winter.takeEvents()
+	for source, indices in events.froze do
+		Froze:FireAllClients(indices, source)
+	end
+	if events.levels then
+		Levels:FireAllClients(Winter.levels)
+		for _, player in Players:GetPlayers() do
+			applySpeed(player)
+		end
+	end
+	if events.biome then
+		Biome:FireAllClients(Winter.biome)
+	end
+	if events.stats then
+		stats()
+	end
+	if events.offer and Winter.offer then
+		Offer:FireAllClients(Winter.offer)
+	end
+	if events.finished then
+		Finished:FireAllClients(math.floor(Winter.seconds))
+	end
+	return events
+end
+
+local function save()
+	local id = ownerId
+	if not (loaded and canSave and ownerHere and id) then
+		return
+	end
+	local data = Winter.serialize()
+	while saving do
+		task.wait()
+	end
+	saving = true
+	Save.write(id, data)
+	saving = false
+end
+
+local function rootOf(player: Player): BasePart?
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if humanoid and humanoid.Health > 0 and root and root:IsA("BasePart") then
+		return root
+	end
+	return nil
+end
+
+local function load(player: Player)
+	ownerId = player.UserId
+	local done = false
+	local function start(ok: boolean, data: any)
+		if done then
+			return
+		end
+		done = true
+		canSave = ok
+		Winter.restore(data)
+		loaded = true
+		for _, everyone in Players:GetPlayers() do
+			applySpeed(everyone)
+		end
+		for asked in waiting do
+			if asked.Parent then
+				sendSnapshot(asked)
+			end
+		end
+		table.clear(waiting)
+	end
+	task.delay(LOAD_TIMEOUT, start, false, nil)
+	start(Save.load(player.UserId))
+end
+
+local function onCharacter(player: Player, character: Model)
+	local session = sessions[player]
+	if session then
+		session.lastPosition = nil
+	end
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	if humanoid and player.Character == character then
+		applySpeed(player)
+	end
+end
+
+local function onPlayer(player: Player)
+	if sessions[player] then
+		return
+	end
+	sessions[player] = { lastReady = -math.huge, novaReady = 0, lastPosition = nil }
+	player.CharacterAdded:Connect(function(character)
+		onCharacter(player, character)
+	end)
+	if player.Character then
+		task.spawn(onCharacter, player, player.Character)
+	end
+	if not ownerId then
+		ownerHere = true
+		load(player)
+	elseif player.UserId == ownerId then
+		ownerHere = true
+	end
+end
+
+Players.PlayerAdded:Connect(onPlayer)
+for _, player in Players:GetPlayers() do
+	task.spawn(onPlayer, player)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	sessions[player] = nil
+	waiting[player] = nil
+	if player.UserId == ownerId and ownerHere then
+		task.spawn(save) -- takes its copy of the progress before the flag below changes
+		ownerHere = false
+	end
+end)
+
+Ready.OnServerEvent:Connect(function(player)
+	local session = sessions[player]
+	local now = os.clock()
+	if not session or now - session.lastReady < READY_GAP then
+		return
+	end
+	session.lastReady = now
+	if loaded then
+		sendSnapshot(player)
+	else
+		waiting[player] = true
+	end
+end)
+
+Pick.OnServerEvent:Connect(function(_player, id: unknown)
+	if loaded and type(id) == "string" and Winter.pick(id) then
+		flush()
+	end
+end)
+
+Nova.OnServerEvent:Connect(function(player)
+	local session = sessions[player]
+	local now = os.clock()
+	if not loaded or not session or now < session.novaReady then
+		return
+	end
+	local root = rootOf(player)
+	if not root then
+		return
+	end
+	local position = Vector3.new(root.Position.X, 0, root.Position.Z)
+	local radius = Winter.nova(position)
+	if radius then
+		session.novaReady = now + Config.NOVA_COOLDOWN
+		NovaFx:FireAllClients(position, radius, Config.NOVA_COOLDOWN)
+		flush()
+	end
+end)
+
+Restart.OnServerEvent:Connect(function()
+	local now = os.clock()
+	if not Winter.finished or now - lastRestart < RESTART_GAP then
+		return
+	end
+	lastRestart = now
+	Winter.reset()
+	Levels:FireAllClients(Winter.levels)
+	Biome:FireAllClients(Winter.biome)
+	stats()
+	for player in sessions do
+		applySpeed(player)
+		sendSnapshot(player)
+	end
+end)
+
+-- Living characters close to the ground that did not just jump across the map.
+local function frostPositions(dt: number): { Vector3 }
+	local positions = {}
+	local limit = Winter.walkSpeed() * TOP_SPEED_SLACK * dt + 4
+	for player, session in sessions do
+		local root = rootOf(player)
+		if root then
+			local position = root.Position
+			if position.Y < -20 then
+				root.AssemblyLinearVelocity = Vector3.zero;
+				(player.Character :: Model):PivotTo(CFrame.new(0, 5, 0))
+				session.lastPosition = nil
+				continue
+			end
+			local flat = Vector3.new(position.X, 0, position.Z)
+			local last = session.lastPosition
+			session.lastPosition = flat
+			if last and (flat - last).Magnitude <= limit and position.Y < 20 then
+				table.insert(positions, flat)
+			end
+		else
+			session.lastPosition = nil
+		end
+	end
+	return positions
+end
+
+local helpersShown = false
+local function sendHelpers()
+	local foxes, owls = Winter.helperPositions()
+	local any = #foxes + #owls > 0
+	if any or helpersShown then
+		Helpers:FireAllClients({ foxes = foxes, owls = owls })
+	end
+	helpersShown = any
+end
+
+local elapsed = 0
+RunService.Heartbeat:Connect(function(dt)
+	elapsed += dt
+	if elapsed < TICK then
+		return
+	end
+	local step = math.min(elapsed, 0.5)
+	elapsed = 0
+	local players = #Players:GetPlayers()
+	if not loaded or players == 0 then
+		return
+	end
+	Winter.step(step, frostPositions(step), players)
+	local events = flush()
+	sendHelpers()
+	if events.biome or events.finished then
+		task.spawn(save)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(AUTOSAVE)
+		save()
+	end
+end)
+
+game:BindToClose(function()
+	save()
+	while saving do
+		task.wait()
+	end
+end)
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="6">
+        <Properties>
+          <string name="Name">Save</string>
+          <string name="Source"><![CDATA[--!strict
+-- Progress of the shared field, stored under the first player who joined the server.
+local DataStoreService = game:GetService("DataStoreService")
+
+local ATTEMPTS = 3
+
+local Save = {}
+
+local store: DataStore? = nil
+do
+	local ok, result = pcall(function()
+		return DataStoreService:GetDataStore("FrostfallRuns")
+	end)
+	if ok then
+		store = result
+	else
+		warn("Frostfall: progress will not be saved:", result)
+	end
+end
+
+local function key(userId: number): string
+	return "run_" .. userId
+end
+
+-- ok = false means the store could not be read; then nothing may be written over it either.
+function Save.load(userId: number): (boolean, any)
+	local current = store
+	if not current then
+		return false, nil
+	end
+	for attempt = 1, ATTEMPTS do
+		local ok, result = pcall(function()
+			return current:GetAsync(key(userId))
+		end)
+		if ok then
+			return true, result
+		end
+		warn("Frostfall: loading failed:", result)
+		if attempt < ATTEMPTS then
+			task.wait(attempt)
+		end
+	end
+	return false, nil
+end
+
+function Save.write(userId: number, data: { [string]: any }): boolean
+	local current = store
+	if not current then
+		return false
+	end
+	for attempt = 1, ATTEMPTS do
+		local ok, result = pcall(function()
+			current:SetAsync(key(userId), data, { userId })
+		end)
+		if ok then
+			return true
+		end
+		warn("Frostfall: saving failed:", result)
+		if attempt < ATTEMPTS then
+			task.wait(attempt)
+		end
+	end
+	return false
+end
+
+return Save
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="7">
+        <Properties>
+          <string name="Name">Tuning</string>
+          <string name="Source"><![CDATA[--!strict
+-- Server-only pacing numbers. Config holds the shared contract, this holds how fast frost bites.
+-- Every frost source adds "chill" to the plants it touches; a plant freezes once its chill
+-- reaches its toughness. Plants under your feet chill fastest, plants at the rim slowest.
+local Tuning = {}
+
+-- Toughness per meadow: seconds a plant right next to an unupgraded player needs to freeze.
+-- Both lists give a run of roughly 30 to 45 minutes. Few meadows have to be much tougher for that.
+local FEW_MEADOWS = { 0.33, 6.5, 14 }
+local MANY_MEADOWS = { 0.33, 2.1, 3.7, 5.3, 7, 8.6 } -- tuned for six
+function Tuning.toughness(biome: number, meadows: number): number
+	local list = if meadows <= 4 then FEW_MEADOWS else MANY_MEADOWS
+	return list[math.min(biome, #list)]
+end
+Tuning.TOUGHNESS_VARIATION = 0.3 -- each plant is up to this share tougher or weaker (uneven frost edge)
+Tuning.COOP_TOUGHNESS = 0.8 -- extra toughness per additional player, from the second meadow on
+
+Tuning.RIM_POWER = 0.2 -- chill at the edge of a radius, relative to its centre
+
+Tuning.FOX_SPEED = 13
+Tuning.FOX_RADIUS = 4
+Tuning.FOX_POWER = 0.9 -- chill per second
+
+Tuning.OWL_SPEED = 20
+Tuning.OWL_HEIGHT = 20
+Tuning.OWL_INTERVAL = 6 -- shortest time between two drops of one owl
+Tuning.OWL_RADIUS = 7
+Tuning.OWL_DOSE = 2.2
+
+Tuning.NOVA_DOSE = 1.5
+Tuning.NOVA_DOSE_PER_LEVEL = 0.35
+
+Tuning.CREEP_PER_LEVEL = 0.35 -- plants per second and level, on a 64 x 64 field
+
+Tuning.ADVANCE_PAUSE = 3.5 -- seconds between reaching the goal and the next meadow
+
+return Tuning
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="8">
+        <Properties>
+          <string name="Name">Winter</string>
+          <string name="Source"><![CDATA[--!strict
+-- The game itself, free of players, remotes and services: field, flakes, cards, helpers, meadows.
+-- Main.server.luau feeds it player positions and sends out the events it collects.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Tuning = require(script.Parent.Tuning)
+
+export type Source = "player" | "fox" | "owl" | "nova" | "creep"
+type Fox = { position: Vector3, target: number? }
+type Owl = { position: Vector3, target: number?, wait: number }
+
+local GRID = Config.GRID
+local COUNT = GRID * GRID
+local NEIGHBOURS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+
+local random = Random.new()
+local cards: { [string]: { max: number } } = {}
+for _, card in Config.Cards do
+	cards[card.id] = card
+end
+
+local Winter = {}
+
+Winter.biome = 1
+Winter.flakes = 0
+Winter.picks = 0
+Winter.levels = {} :: { [string]: number }
+Winter.offer = nil :: { string }?
+Winter.finished = false
+Winter.seconds = 0
+Winter.frozenCount = 0
+Winter.pause = nil :: number? -- seconds left before the next meadow, while the goal is reached
+
+-- What changed since the last takeEvents().
+type Events = {
+	froze: { [Source]: { number } },
+	stats: boolean,
+	offer: boolean,
+	levels: boolean,
+	biome: boolean,
+	finished: boolean,
+}
+local function noEvents(): Events
+	return { froze = {}, stats = false, offer = false, levels = false, biome = false, finished = false }
+end
+local events = noEvents()
+
+local frozen = buffer.create(COUNT) -- 1 byte per plant
+local chill = buffer.create(COUNT * 4) -- f32 per plant
+local toughness = table.create(COUNT, 1)
+for index = 1, COUNT do
+	toughness[index] = 1 + (random:NextNumber() * 2 - 1) * Tuning.TOUGHNESS_VARIATION
+end
+
+-- A set of plant indices with O(1) add, remove and random choice.
+type Set = { list: { number }, place: { [number]: number } }
+local function add(set: Set, index: number)
+	if not set.place[index] then
+		table.insert(set.list, index)
+		set.place[index] = #set.list
+	end
+end
+local function remove(set: Set, index: number)
+	local place = set.place[index]
+	if place then
+		local last = table.remove(set.list) :: number
+		if last ~= index then
+			set.list[place] = last
+			set.place[last] = place
+		end
+		set.place[index] = nil
+	end
+end
+
+local blooming: Set = { list = {}, place = {} } -- every unfrozen plant
+local frontier: Set = { list = {}, place = {} } -- unfrozen plants next to a frozen one
+
+local foxes: { Fox } = {}
+local owls: { Owl } = {}
+local creepBudget = 0
+local biomeToughness = 1
+
+local function level(id: string): number
+	return Winter.levels[id] or 0
+end
+
+local function isFrozen(index: number): boolean
+	return buffer.readu8(frozen, index - 1) == 1
+end
+
+local function markFrozen(index: number)
+	buffer.writeu8(frozen, index - 1, 1)
+	Winter.frozenCount += 1
+	remove(blooming, index)
+	remove(frontier, index)
+	local x, z = (index - 1) % GRID, (index - 1) // GRID
+	for _, step in NEIGHBOURS do
+		local nx, nz = x + step[1], z + step[2]
+		if nx >= 0 and nx < GRID and nz >= 0 and nz < GRID then
+			local neighbour = nz * GRID + nx + 1
+			if not isFrozen(neighbour) then
+				add(frontier, neighbour)
+			end
+		end
+	end
+end
+
+local function freeze(index: number, source: Source)
+	if isFrozen(index) then
+		return
+	end
+	markFrozen(index)
+	Winter.flakes += Config.Biomes[Winter.biome].value * (1 + Config.VALUE_PER_LEVEL * level("value"))
+	local batch = events.froze[source]
+	if not batch then
+		batch = {}
+		events.froze[source] = batch
+	end
+	table.insert(batch, index)
+	events.stats = true
+end
+
+local function chillAround(position: Vector3, radius: number, amount: number, source: Source)
+	local reach = math.ceil(radius / Config.CELL)
+	local cx, cz = Config.indexAt(position)
+	for z = math.max(cz - reach, 0), math.min(cz + reach, GRID - 1) do
+		for x = math.max(cx - reach, 0), math.min(cx + reach, GRID - 1) do
+			local index = z * GRID + x + 1
+			if not isFrozen(index) then
+				local plant = Config.cellPosition(index)
+				local dx, dz = plant.X - position.X, plant.Z - position.Z
+				local distance = math.sqrt(dx * dx + dz * dz)
+				if distance <= radius then
+					local offset = (index - 1) * 4
+					local cold = buffer.readf32(chill, offset)
+						+ amount * (1 - (1 - Tuning.RIM_POWER) * distance / radius)
+					buffer.writef32(chill, offset, cold)
+					if cold >= biomeToughness * toughness[index] then
+						freeze(index, source)
+					end
+				end
+			end
+		end
+	end
+end
+
+local function resetField()
+	buffer.fill(frozen, 0, 0)
+	buffer.fill(chill, 0, 0)
+	Winter.frozenCount = 0
+	blooming.list, blooming.place = {}, {}
+	frontier.list, frontier.place = {}, {}
+	for index = 1, COUNT do
+		add(blooming, index)
+	end
+	creepBudget = 0
+	for _, fox in foxes do
+		fox.target = nil
+	end
+	for _, owl in owls do
+		owl.target = nil
+	end
+end
+
+local function flat(position: Vector3): Vector3
+	return Vector3.new(position.X, 0, position.Z)
+end
+
+local function moveTowards(from: Vector3, to: Vector3, step: number): Vector3
+	local way = to - from
+	local distance = way.Magnitude
+	return if distance <= step then to else from + way * (step / distance)
+end
+
+local function syncHelpers(start: Vector3)
+	while #foxes < level("fox") do
+		table.insert(foxes, { position = flat(start), target = nil })
+	end
+	while #owls < level("owl") do
+		table.insert(owls, {
+			position = Vector3.new(start.X, Tuning.OWL_HEIGHT, start.Z),
+			target = nil,
+			wait = 1,
+		})
+	end
+end
+
+-- The closest of a few random blooming plants: cheap, and keeps several foxes apart.
+local function foxTarget(fox: Fox): number?
+	local best: number?, bestDistance = nil, math.huge
+	local list = blooming.list
+	if #list == 0 then
+		return nil
+	end
+	for _ = 1, 24 do
+		local index = list[random:NextInteger(1, #list)]
+		local distance = (Config.cellPosition(index) - fox.position).Magnitude
+		if distance < bestDistance then
+			best, bestDistance = index, distance
+		end
+	end
+	return best
+end
+
+-- The random blooming plant with the most blooming plants around it.
+local function owlTarget(): number?
+	local best: number?, bestCount = nil, -1
+	local list = blooming.list
+	if #list == 0 then
+		return nil
+	end
+	local reach = math.floor(Tuning.OWL_RADIUS / Config.CELL)
+	for _ = 1, 6 do
+		local index = list[random:NextInteger(1, #list)]
+		local x, z = (index - 1) % GRID, (index - 1) // GRID
+		local count = 0
+		for nz = math.max(z - reach, 0), math.min(z + reach, GRID - 1) do
+			for nx = math.max(x - reach, 0), math.min(x + reach, GRID - 1) do
+				if not isFrozen(nz * GRID + nx + 1) then
+					count += 1
+				end
+			end
+		end
+		if count > bestCount then
+			best, bestCount = index, count
+		end
+	end
+	return best
+end
+
+local function stepHelpers(dt: number)
+	for _, fox in foxes do
+		local target = fox.target
+		if not target or isFrozen(target) then
+			target = foxTarget(fox)
+			fox.target = target
+		end
+		if target then
+			fox.position = moveTowards(fox.position, Config.cellPosition(target), Tuning.FOX_SPEED * dt)
+			chillAround(fox.position, Tuning.FOX_RADIUS, Tuning.FOX_POWER * dt, "fox")
+		end
+	end
+	for _, owl in owls do
+		owl.wait -= dt
+		local target = owl.target
+		if not target then
+			target = owlTarget()
+			owl.target = target
+		end
+		if target then
+			local above = Config.cellPosition(target) + Vector3.new(0, Tuning.OWL_HEIGHT, 0)
+			owl.position = moveTowards(owl.position, above, Tuning.OWL_SPEED * dt)
+			if owl.wait <= 0 and (owl.position - above).Magnitude < 0.1 then
+				chillAround(owl.position, Tuning.OWL_RADIUS, Tuning.OWL_DOSE, "owl")
+				owl.wait = Tuning.OWL_INTERVAL
+				owl.target = nil
+			end
+		end
+	end
+end
+
+local function stepCreep(dt: number)
+	local creep = level("creep")
+	if creep == 0 or #frontier.list == 0 then
+		return
+	end
+	creepBudget += creep * Tuning.CREEP_PER_LEVEL * dt * COUNT / 4096
+	while creepBudget >= 1 and #frontier.list > 0 do
+		creepBudget -= 1
+		freeze(frontier.list[random:NextInteger(1, #frontier.list)], "creep")
+	end
+end
+
+local function offerIfAffordable()
+	if Winter.offer or Winter.finished or Winter.flakes < Config.cardCost(Winter.picks) then
+		return
+	end
+	local pool = {}
+	for _, card in Config.Cards do
+		if level(card.id) < card.max then
+			table.insert(pool, card.id)
+		end
+	end
+	if #pool == 0 then
+		return
+	end
+	random:Shuffle(pool)
+	Winter.offer = { pool[1], pool[2], pool[3] }
+	events.offer = true
+end
+
+local function checkGoal()
+	if Winter.pause or Winter.frozenCount < Config.Biomes[Winter.biome].goal * COUNT then
+		return
+	end
+	-- The last scattered plants give in at once, so the meadow ends fully white.
+	for _, index in table.clone(blooming.list) do
+		freeze(index, "creep")
+	end
+	Winter.pause = Tuning.ADVANCE_PAUSE
+end
+
+local function advance()
+	Winter.pause = nil
+	if Winter.biome >= #Config.Biomes then
+		Winter.finished = true
+		Winter.offer = nil
+		events.finished = true
+		return
+	end
+	Winter.biome += 1
+	resetField()
+	events.biome = true
+	events.stats = true
+end
+
+local function setToughness(players: number)
+	local base = Tuning.toughness(Winter.biome, #Config.Biomes)
+	local extra = if Winter.biome == 1 then 0 else math.max(players - 1, 0)
+	biomeToughness = base * (1 + Tuning.COOP_TOUGHNESS * extra)
+end
+
+function Winter.radius(): number
+	return Config.BASE_RADIUS + Config.RADIUS_PER_LEVEL * level("reach")
+end
+
+function Winter.walkSpeed(): number
+	return Config.BASE_WALKSPEED + Config.SPEED_PER_LEVEL * level("stride")
+end
+
+function Winter.percent(): number
+	return Winter.frozenCount / COUNT
+end
+
+function Winter.nextCost(): number
+	return Config.cardCost(Winter.picks)
+end
+
+-- positions: everyone able to freeze right now. players: how many share the field.
+function Winter.step(dt: number, positions: { Vector3 }, players: number)
+	if Winter.finished then
+		return
+	end
+	Winter.seconds += dt
+	setToughness(players)
+	syncHelpers(positions[1] or Vector3.zero)
+	if Winter.pause then
+		Winter.pause -= dt
+		if Winter.pause <= 0 then
+			advance()
+		end
+	else
+		-- Walking faster must not mean freezing less, so the wind carries the same cold per stud.
+		local power = Winter.walkSpeed() / Config.BASE_WALKSPEED
+		for _, position in positions do
+			chillAround(position, Winter.radius(), power * dt, "player")
+		end
+		stepHelpers(dt)
+		stepCreep(dt)
+		checkGoal()
+	end
+	offerIfAffordable()
+end
+
+-- Returns the burst radius, or nil when the burst is not possible now.
+function Winter.nova(position: Vector3): number?
+	local nova = level("nova")
+	if nova == 0 or Winter.finished or Winter.pause then
+		return nil
+	end
+	local radius = Config.NOVA_RADIUS + Config.NOVA_RADIUS_PER_LEVEL * (nova - 1)
+	chillAround(position, radius, Tuning.NOVA_DOSE + Tuning.NOVA_DOSE_PER_LEVEL * (nova - 1), "nova")
+	checkGoal()
+	offerIfAffordable()
+	return radius
+end
+
+function Winter.pick(id: string): boolean
+	local offer = Winter.offer
+	if Winter.finished or not offer or not table.find(offer, id) then
+		return false
+	end
+	Winter.flakes -= Config.cardCost(Winter.picks)
+	Winter.picks += 1
+	Winter.levels[id] = level(id) + 1
+	Winter.offer = nil
+	events.levels = true
+	events.stats = true
+	offerIfAffordable()
+	return true
+end
+
+function Winter.reset()
+	Winter.biome = 1
+	Winter.flakes = 0
+	Winter.picks = 0
+	Winter.levels = {}
+	for _, card in Config.Cards do
+		Winter.levels[card.id] = 0
+	end
+	Winter.offer = nil
+	Winter.finished = false
+	Winter.seconds = 0
+	Winter.pause = nil
+	table.clear(foxes)
+	table.clear(owls)
+	resetField()
+	setToughness(1)
+	events = noEvents()
+end
+
+function Winter.takeEvents(): Events
+	local taken = events
+	events = noEvents()
+	return taken
+end
+
+function Winter.frozenList(): { number }
+	local list = table.create(Winter.frozenCount)
+	for index = 1, COUNT do
+		if isFrozen(index) then
+			table.insert(list, index)
+		end
+	end
+	return list
+end
+
+function Winter.helperPositions(): ({ Vector3 }, { Vector3 })
+	local ground, air = {}, {}
+	for _, fox in foxes do
+		table.insert(ground, fox.position)
+	end
+	for _, owl in owls do
+		table.insert(air, owl.position)
+	end
+	return ground, air
+end
+
+-- Plain data for the DataStore. A finished run saves nothing to resume.
+function Winter.serialize(): { [string]: any }
+	if Winter.finished then
+		return { version = 1, fresh = true }
+	end
+	local bits = table.create(COUNT // 4 + 1)
+	for start = 0, COUNT - 1, 4 do
+		local digit = 0
+		for bit = 0, 3 do
+			if start + bit < COUNT and buffer.readu8(frozen, start + bit) == 1 then
+				digit += 2 ^ bit
+			end
+		end
+		table.insert(bits, string.format("%x", digit))
+	end
+	return {
+		version = 1,
+		biome = Winter.biome,
+		flakes = Winter.flakes,
+		levels = table.clone(Winter.levels),
+		seconds = Winter.seconds,
+		grid = GRID,
+		frozen = table.concat(bits),
+	}
+end
+
+local function saneNumber(value: any, low: number, high: number): number
+	if type(value) ~= "number" or value ~= value then
+		return low
+	end
+	return math.clamp(value, low, high)
+end
+
+function Winter.restore(data: any)
+	Winter.reset()
+	if type(data) ~= "table" or data.version ~= 1 or data.fresh then
+		return
+	end
+	Winter.biome = math.floor(saneNumber(data.biome, 1, #Config.Biomes))
+	Winter.flakes = saneNumber(data.flakes, 0, 1e12)
+	Winter.seconds = saneNumber(data.seconds, 0, 1e9)
+	if type(data.levels) == "table" then
+		for id, card in cards do
+			Winter.levels[id] = math.floor(saneNumber(data.levels[id], 0, card.max))
+			Winter.picks += Winter.levels[id]
+		end
+	end
+	if data.grid == GRID and type(data.frozen) == "string" then
+		for place = 1, math.min(#data.frozen, math.ceil(COUNT / 4)) do
+			local digit = tonumber(string.sub(data.frozen, place, place), 16) or 0
+			for bit = 0, 3 do
+				local index = (place - 1) * 4 + bit + 1
+				if index <= COUNT and bit32.btest(digit, 2 ^ bit) then
+					markFrozen(index)
+				end
+			end
+		end
+	end
+	-- Saved during the pause after the goal: the first step starts that pause again.
+end
+
+Winter.reset()
+
+return Winter
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="StarterPlayer" referent="9">
+    <Properties>
+      <string name="Name">StarterPlayer</string>
+    </Properties>
+    <Item class="StarterPlayerScripts" referent="10">
+      <Properties>
+        <string name="Name">StarterPlayerScripts</string>
+      </Properties>
+      <Item class="Folder" referent="11">
+        <Properties>
+          <string name="Name">Client</string>
+        </Properties>
+        <Item class="ModuleScript" referent="12">
+          <Properties>
+            <string name="Name">Abilities</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- Slots for owned upgrades, plus Cold Snap input (Q, gamepad X / R1, touch button) and cooldown.
+local RunService = game:GetService("RunService")
+local ContextActionService = game:GetService("ContextActionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Theme = require(script.Parent:WaitForChild("Theme"))
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local Abilities = {}
+
+local SLOT = 62
+
+function Abilities.new(playerGui, fireNova)
+	local screen = Theme.screen("FrostAbilities", 2, false, playerGui)
+	local touch = Theme.isTouch()
+
+	-- On touch the bottom right belongs to the jump button, so the slots sit at the top.
+	local row = Theme.frame({
+		AnchorPoint = if touch then Vector2.new(0.5, 0) else Vector2.new(1, 1),
+		Position = if touch then UDim2.new(0.58, 0, 0, 8) else UDim2.new(1, -16, 1, -16),
+		Size = UDim2.fromOffset(#Config.Cards * (SLOT + 8), SLOT + 8),
+		Parent = screen,
+	})
+	Theme.autoScale(row)
+	Theme.make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = if touch then Enum.HorizontalAlignment.Center else Enum.HorizontalAlignment.Right,
+		VerticalAlignment = Enum.VerticalAlignment.Bottom,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 8),
+		Parent = row,
+	})
+
+	local levels = {}
+	local readyAt, cooldown = 0, Config.NOVA_COOLDOWN
+	local sentAt = 0
+	local shades = {} -- cooldown overlays: {frame, label}
+
+	local function tryNova()
+		if (levels.nova or 0) <= 0 or Theme.overlayOpen() then
+			return
+		end
+		local now = os.clock()
+		if now < readyAt or now - sentAt < 0.4 then
+			return
+		end
+		sentAt = now
+		fireNova()
+	end
+
+	local function addShade(parent, radius)
+		local shade = Theme.frame({
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.fromScale(0, 1),
+			Size = UDim2.fromScale(1, 0),
+			BackgroundColor3 = Color3.fromRGB(4, 8, 16),
+			BackgroundTransparency = 0.3,
+			ZIndex = 3,
+			Parent = parent,
+		})
+		Theme.corner(radius, shade)
+		local seconds = Theme.label({
+			Size = UDim2.fromScale(1, 1),
+			Text = "",
+			TextSize = 24,
+			Font = Theme.titleFont,
+			TextStrokeTransparency = 0.3,
+			ZIndex = 4,
+			Parent = parent,
+		})
+		table.insert(shades, { shade, seconds })
+	end
+
+	local slots = {}
+	for order, card in Config.Cards do
+		local slot = Theme.panel({
+			Name = card.id,
+			Size = UDim2.fromOffset(SLOT, SLOT),
+			LayoutOrder = if card.id == "nova" then 100 else order,
+			Visible = false,
+		}, 14)
+		slot.Parent = row
+		Theme.label({ Size = UDim2.fromScale(1, 1), Text = card.icon, TextSize = 32, Font = Theme.titleFont, Parent = slot })
+		local badge = Theme.label({
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -4, 1, -2),
+			Size = UDim2.fromOffset(24, 16),
+			Text = "1",
+			TextSize = 15,
+			TextColor3 = Theme.iceBright,
+			TextStrokeTransparency = 0.2,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			Font = Theme.titleFont,
+			ZIndex = 5,
+			Parent = slot,
+		})
+		if card.id == "nova" then
+			addShade(slot, 14)
+			Theme.label({
+				Position = UDim2.fromOffset(5, 2),
+				Size = UDim2.fromOffset(20, 16),
+				Text = "Q",
+				TextSize = 14,
+				TextColor3 = Theme.ice,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				Font = Theme.titleFont,
+				Visible = not touch,
+				ZIndex = 5,
+				Parent = slot,
+			})
+		end
+		slots[card.id] = { frame = slot, badge = badge, scale = Theme.make("UIScale", { Parent = slot }) }
+	end
+
+	local touchButton
+	if touch then
+		touchButton = Theme.make("TextButton", {
+			AnchorPoint = Vector2.new(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Text = "",
+			AutoButtonColor = false,
+			Visible = false,
+			Parent = screen,
+		})
+		Theme.corner(100, touchButton)
+		Theme.fill(touchButton, Theme.iceDeep, Theme.slate, 100)
+		Theme.label({ Size = UDim2.fromScale(1, 1), Text = "✸", TextSize = 40, Font = Theme.titleFont, Parent = touchButton })
+		Theme.stroke(Theme.ice, 3, 0.15, touchButton)
+		addShade(touchButton, 100)
+		-- Sits just left of Roblox's jump button, which has two sizes.
+		Theme.onViewport(function(viewport)
+			local small = math.min(viewport.X, viewport.Y) <= 500
+			local size = if small then 70 else 104
+			touchButton.Size = UDim2.fromOffset(size, size)
+			touchButton.Position = if small then UDim2.new(1, -108, 1, -20) else UDim2.new(1, -190, 1, -90)
+		end)
+		touchButton.Activated:Connect(tryNova)
+	end
+
+	ContextActionService:BindAction("FrostNova", function(_, state)
+		if state == Enum.UserInputState.Begin then
+			if (levels.nova or 0) > 0 then
+				tryNova()
+				return Enum.ContextActionResult.Sink
+			end
+		end
+		return Enum.ContextActionResult.Pass
+	end, false, Enum.KeyCode.Q, Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonR1)
+
+	RunService.RenderStepped:Connect(function()
+		local left = math.max(0, readyAt - os.clock())
+		for _, pair in shades do
+			pair[1].Visible = left > 0
+			pair[1].Size = UDim2.fromScale(1, math.clamp(left / math.max(cooldown, 0.1), 0, 1))
+			pair[2].Text = if left > 0 then tostring(math.ceil(left)) else ""
+		end
+	end)
+
+	local api = {}
+
+	function api.setLevels(new, instant)
+		for id, slot in slots do
+			local level = new[id] or 0
+			local gained = level > (levels[id] or 0)
+			slot.frame.Visible = level > 0
+			slot.badge.Text = tostring(level)
+			if gained and not instant then
+				slot.scale.Scale = 1.6
+				Theme.tween(slot.scale, 0.5, { Scale = 1 }, Enum.EasingStyle.Back)
+			end
+		end
+		levels = table.clone(new)
+		if touchButton then
+			touchButton.Visible = (levels.nova or 0) > 0
+		end
+		if (levels.nova or 0) == 0 then
+			readyAt = 0
+		end
+	end
+
+	function api.startCooldown(seconds)
+		cooldown = seconds
+		readyAt = os.clock() + seconds
+	end
+
+	return api
+end
+
+return Abilities
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="13">
+          <Properties>
+            <string name="Name">Banners</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- Meadow title banner, how to play hint and the finish screen.
+local GuiService = game:GetService("GuiService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Theme = require(script.Parent:WaitForChild("Theme"))
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local Banners = {}
+
+local function snowfall(parent, count)
+	local random = Random.new()
+	for _ = 1, count do
+		local x = random:NextNumber()
+		local flake = Theme.label({
+			Position = UDim2.fromScale(x, -0.08),
+			Size = UDim2.fromOffset(30, 30),
+			Text = "❄",
+			TextSize = random:NextInteger(14, 30),
+			TextColor3 = Theme.iceBright,
+			TextTransparency = random:NextNumber(0.3, 0.7),
+			Parent = parent,
+		})
+		TweenService:Create(
+			flake,
+			TweenInfo.new(random:NextNumber(5, 11), Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1, false, random:NextNumber(0, 6)),
+			{ Position = UDim2.fromScale(x + random:NextNumber(-0.1, 0.1), 1.08), Rotation = random:NextInteger(-360, 360) }
+		):Play()
+	end
+end
+
+function Banners.new(playerGui, onRestart, onVisibility)
+	local screen = Theme.screen("FrostBanners", 3, false, playerGui)
+
+	-- Title banner
+	local banner = Theme.make("CanvasGroup", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.27),
+		Size = UDim2.fromOffset(620, 130),
+		BackgroundTransparency = 1,
+		GroupTransparency = 1,
+		Visible = false,
+		Parent = screen,
+	})
+	Theme.autoScale(banner)
+	local overline = Theme.label({
+		Size = UDim2.new(1, 0, 0, 24),
+		Text = "",
+		TextSize = 18,
+		TextColor3 = Theme.ice,
+		TextStrokeTransparency = 0.4,
+		Parent = banner,
+	})
+	local title = Theme.label({
+		Position = UDim2.fromOffset(0, 26),
+		Size = UDim2.new(1, 0, 0, 66),
+		Text = "",
+		TextSize = 56,
+		Font = Theme.titleFont,
+		Parent = banner,
+	})
+	Theme.make("UIStroke", { Color = Theme.iceDeep, Thickness = 3, Parent = title })
+	local rule = Theme.frame({
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 104),
+		Size = UDim2.fromOffset(0, 3),
+		BackgroundColor3 = Theme.iceBright,
+		BackgroundTransparency = 0,
+		Parent = banner,
+	})
+	Theme.make("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		Parent = rule,
+	})
+
+	-- How to play
+	local hint = Theme.panel({
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -110),
+		Size = UDim2.fromOffset(460, 86),
+		Visible = false,
+	}, 18)
+	hint.Parent = screen
+	Theme.autoScale(hint)
+	Theme.label({
+		Position = UDim2.fromOffset(12, 8),
+		Size = UDim2.new(1, -24, 0, 26),
+		Text = "You are winter",
+		TextSize = 22,
+		Font = Theme.titleFont,
+		TextColor3 = Theme.ice,
+		Parent = hint,
+	})
+	local hintText = Theme.label({
+		Position = UDim2.fromOffset(12, 36),
+		Size = UDim2.new(1, -24, 0, 42),
+		Text = "",
+		TextSize = 16,
+		TextWrapped = true,
+		Parent = hint,
+	})
+
+	-- Finish screen
+	local finishScreen = Theme.screen("FrostFinish", 20, true, playerGui)
+	finishScreen.Enabled = false
+	local backdrop = Theme.backdrop(finishScreen)
+	snowfall(backdrop, 36)
+	local card = Theme.panel({
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(460, 320),
+		BackgroundTransparency = 0.04,
+	}, 28)
+	card.Parent = finishScreen
+	local cardScale = Theme.make("UIScale", { Parent = card })
+	local fit = 1
+	Theme.onViewport(function(viewport)
+		fit = math.clamp(math.min((viewport.X - 30) / 470, (viewport.Y - 30) / 330), 0.5, 1.3)
+		cardScale.Scale = fit
+	end)
+	Theme.label({ Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 56), Text = "❄", TextSize = 52, TextColor3 = Theme.ice, Parent = card })
+	Theme.label({ Position = UDim2.fromOffset(0, 78), Size = UDim2.new(1, 0, 0, 46), Text = "Winter is here", TextSize = 40, Font = Theme.titleFont, Parent = card })
+	Theme.label({ Position = UDim2.fromOffset(0, 126), Size = UDim2.new(1, 0, 0, 22), Text = "Every meadow sleeps under your frost", TextSize = 16, TextColor3 = Theme.muted, Parent = card })
+	local timeLabel = Theme.label({ Position = UDim2.fromOffset(0, 162), Size = UDim2.new(1, 0, 0, 40), Text = "", TextSize = 32, TextColor3 = Theme.iceBright, Font = Theme.titleFont, Parent = card })
+	local again = Theme.make("TextButton", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -28),
+		Size = UDim2.fromOffset(240, 64),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		Parent = card,
+	})
+	Theme.corner(20, again)
+	Theme.fill(again, Color3.fromRGB(92, 168, 232), Color3.fromRGB(36, 86, 148), 20)
+	local againText = Theme.label({ Size = UDim2.fromScale(1, 1), Text = "Play again", TextSize = 28, Font = Theme.titleFont, Parent = again })
+	Theme.stroke(Theme.iceBright, 2, 0.1, again)
+
+	local finished = false
+	local bannerToken, hintToken = 0, 0
+	local api = {}
+
+	function api.showBiome(index)
+		local biome = Config.Biomes[index]
+		if not biome then
+			return
+		end
+		bannerToken += 1
+		local mine = bannerToken
+		overline.Text = `Meadow {index} of {#Config.Biomes}`
+		title.Text = biome.name
+		banner.Visible = true
+		banner.GroupTransparency = 1
+		rule.Size = UDim2.fromOffset(0, 3)
+		Theme.tween(banner, 0.6, { GroupTransparency = 0 })
+		Theme.tween(rule, 1, { Size = UDim2.fromOffset(440, 3) })
+		task.delay(3.2, function()
+			if bannerToken == mine then
+				Theme.tween(banner, 0.8, { GroupTransparency = 1 })
+				task.wait(0.8)
+				if bannerToken == mine then
+					banner.Visible = false
+				end
+			end
+		end)
+	end
+
+	function api.hideHint()
+		hintToken += 1
+		hint.Visible = false
+	end
+
+	function api.showHint()
+		hintToken += 1
+		local mine = hintToken
+		hintText.Text = if Theme.isTouch()
+			then "Walk through the meadow to freeze it. Collect snowflakes and tap a card to grow stronger."
+			elseif Theme.usingGamepad() then "Walk through the meadow to freeze it. Collect snowflakes and choose cards. X releases Cold Snap."
+			else "Walk with WASD to freeze the meadow. Pick cards with 1, 2, 3 or a click. Q releases Cold Snap."
+		hint.Visible = true
+		task.delay(12, function()
+			if hintToken == mine then
+				hint.Visible = false
+			end
+		end)
+	end
+
+	-- seconds may be nil when joining a server that already finished.
+	function api.showFinish(seconds)
+		if seconds then
+			local total = math.floor(seconds)
+			timeLabel.Text = string.format("Your time  %d:%02d", total // 60, total % 60)
+		elseif not finished then
+			timeLabel.Text = ""
+		end
+		if finished then
+			return
+		end
+		finished = true
+		api.hideHint()
+		finishScreen.Enabled = true
+		backdrop.Modal = true
+		backdrop.BackgroundTransparency = 1
+		Theme.tween(backdrop, 0.8, { BackgroundTransparency = 0.35 })
+		cardScale.Scale = fit * 0.5
+		Theme.tween(cardScale, 0.6, { Scale = fit }, Enum.EasingStyle.Back)
+		againText.Text = "Play again"
+		again.Active = true
+		Theme.setCursorFor("finish", true)
+		onVisibility(true)
+		if Theme.usingGamepad() then
+			GuiService.SelectedObject = again
+		end
+	end
+
+	-- Returns true if the finish screen was open.
+	function api.hideFinish()
+		if not finished then
+			return false
+		end
+		finished = false
+		finishScreen.Enabled = false
+		backdrop.Modal = false
+		GuiService.SelectedObject = nil
+		Theme.setCursorFor("finish", false)
+		onVisibility(false)
+		return true
+	end
+
+	again.Activated:Connect(function()
+		if not finished or not again.Active then
+			return
+		end
+		again.Active = false
+		againText.Text = "Thawing..."
+		onRestart()
+		task.delay(4, function()
+			again.Active = true
+			againText.Text = "Play again"
+		end)
+	end)
+
+	return api
+end
+
+return Banners
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="14">
+          <Properties>
+            <string name="Name">CardPicker</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- Pick 1 of 3: tall carved ice tablets. Click, tap, keys 1/2/3 or gamepad.
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Theme = require(script.Parent:WaitForChild("Theme"))
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local CardPicker = {}
+
+local W, H, GAP = 230, 340, 26
+local ARM_DELAY = 0.45 -- ignore input while the cards fly in
+
+local KEYS = {
+	[Enum.KeyCode.One] = 1, [Enum.KeyCode.Two] = 2, [Enum.KeyCode.Three] = 3,
+	[Enum.KeyCode.KeypadOne] = 1, [Enum.KeyCode.KeypadTwo] = 2, [Enum.KeyCode.KeypadThree] = 3,
+}
+
+local cardById = {}
+for _, card in Config.Cards do
+	cardById[card.id] = card
+end
+
+local function buildTablet(card, level, slot)
+	local holder = Theme.frame({ Size = UDim2.fromOffset(W, H) })
+
+	-- icicles hanging under the tablet
+	for i, length in { 18, 34, 14, 26, 42, 20, 30 } do
+		local icicle = Theme.frame({
+			Position = UDim2.fromOffset(i * 27, H - 8),
+			Size = UDim2.fromOffset(9, length),
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundTransparency = 0,
+			Parent = holder,
+		})
+		Theme.corner(5, icicle)
+		Theme.make("UIGradient", {
+			Rotation = 90,
+			Color = ColorSequence.new(Theme.ice, Theme.iceBright),
+			Transparency = NumberSequence.new(0.15, 0.95),
+			Parent = icicle,
+		})
+	end
+
+	local button = Theme.make("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		Parent = holder,
+	})
+	Theme.corner(30, button)
+	local stone = Theme.fill(button, Color3.new(1, 1, 1), Color3.new(1, 1, 1), 30, 0, 105)
+	stone:FindFirstChildOfClass("UIGradient").Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(176, 228, 255)),
+		ColorSequenceKeypoint.new(0.25, Color3.fromRGB(78, 140, 200)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(28, 54, 96)),
+	})
+	local edge = Theme.stroke(Theme.iceBright, 3, 0.1, button)
+
+	-- carved inner face
+	local face = Theme.frame({
+		Position = UDim2.fromOffset(10, 10),
+		Size = UDim2.new(1, -20, 1, -20),
+		Parent = button,
+	})
+	Theme.corner(22, face)
+	Theme.fill(face, Color3.fromRGB(36, 66, 104), Theme.slate, 22, 0.12)
+	Theme.stroke(Color3.fromRGB(8, 20, 40), 3, 0.2, face)
+
+	local medal = Theme.frame({
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 24),
+		Size = UDim2.fromOffset(96, 96),
+		Parent = face,
+	})
+	Theme.corner(48, medal)
+	Theme.fill(medal, Color3.fromRGB(92, 160, 220), Color3.fromRGB(20, 40, 72), 48)
+	Theme.stroke(Theme.ice, 3, 0.15, medal)
+	Theme.label({
+		Size = UDim2.fromScale(1, 1),
+		Text = card.icon,
+		TextSize = 54,
+		Font = Theme.titleFont,
+		Parent = medal,
+	})
+
+	Theme.label({
+		Position = UDim2.fromOffset(8, 134),
+		Size = UDim2.new(1, -16, 0, 30),
+		Text = card.name,
+		TextSize = 24,
+		Font = Theme.titleFont,
+		Parent = face,
+	})
+	Theme.frame({
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 170),
+		Size = UDim2.new(0.6, 0, 0, 2),
+		BackgroundColor3 = Theme.ice,
+		BackgroundTransparency = 0.5,
+		Parent = face,
+	})
+	Theme.label({
+		Position = UDim2.fromOffset(16, 180),
+		Size = UDim2.new(1, -32, 0, 56),
+		Text = card.text,
+		TextSize = 17,
+		TextWrapped = true,
+		TextColor3 = Theme.muted,
+		Parent = face,
+	})
+
+	local pips = Theme.frame({ Position = UDim2.fromOffset(0, 248), Size = UDim2.new(1, 0, 0, 14), Parent = face })
+	Theme.make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 6),
+		Parent = pips,
+	})
+	for i = 1, card.max do
+		local pip = Theme.frame({
+			Size = UDim2.fromOffset(12, 12),
+			LayoutOrder = i,
+			BackgroundColor3 = if i <= level then Theme.iceBright elseif i == level + 1 then Theme.ice else Theme.slate,
+			BackgroundTransparency = 0,
+			Parent = pips,
+		})
+		Theme.corner(3, pip)
+		Theme.stroke(Theme.ice, 1, 0.3, pip)
+		if i == level + 1 then
+			-- the pip you would gain pulses
+			local pulse = TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+			TweenService:Create(pip, pulse, { BackgroundTransparency = 0.7 }):Play()
+		end
+	end
+	Theme.label({
+		Position = UDim2.fromOffset(0, 266),
+		Size = UDim2.new(1, 0, 0, 16),
+		Text = if level == 0 then "New" else `Level {level} to {level + 1}`,
+		TextSize = 13,
+		TextColor3 = Theme.ice,
+		Parent = face,
+	})
+
+	local keyBadge
+	if not Theme.isTouch() then
+		keyBadge = Theme.label({
+			AnchorPoint = Vector2.new(0.5, 1),
+			Position = UDim2.new(0.5, 0, 1, -8),
+			Size = UDim2.fromOffset(30, 26),
+			Text = tostring(slot),
+			TextSize = 17,
+			Font = Theme.titleFont,
+			Parent = face,
+		})
+		Theme.corner(8, keyBadge)
+		Theme.stroke(Theme.ice, 1.5, 0.3, keyBadge)
+	end
+
+	return holder, button, edge
+end
+
+-- onPick(cardId) is called once per offer.
+function CardPicker.new(playerGui, onPick, onVisibility)
+	local screen = Theme.screen("FrostPicker", 10, true, playerGui)
+	screen.Enabled = false
+	local backdrop = Theme.backdrop(screen)
+
+	local stage = Theme.frame({
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.52),
+		Size = UDim2.fromOffset(3 * W + 2 * GAP, H + 110),
+		Parent = screen,
+	})
+	local stageScale = Theme.make("UIScale", { Parent = stage })
+	Theme.onViewport(function(viewport)
+		stageScale.Scale = math.clamp(math.min((viewport.X - 40) / (3 * W + 2 * GAP), (viewport.Y - 30) / (H + 130)), 0.4, 1.3)
+	end)
+
+	local title = Theme.label({
+		Size = UDim2.new(1, 0, 0, 46),
+		Text = "Choose a gift of winter",
+		TextSize = 36,
+		Font = Theme.titleFont,
+		TextStrokeColor3 = Theme.iceDeep,
+		TextStrokeTransparency = 0.3,
+		Parent = stage,
+	})
+
+	local tablets = {}
+	local buttons = {}
+	local offered = nil -- list of card ids while open
+	local armedAt = 0
+	local generation = 0
+	local api = {}
+
+	local function clear()
+		for _, tablet in tablets do
+			tablet:Destroy()
+		end
+		table.clear(tablets)
+		table.clear(buttons)
+	end
+
+	local function setOpen(open)
+		Theme.setCursorFor("picker", open)
+		onVisibility(open)
+	end
+
+	function api.close(chosen)
+		if not offered then
+			return
+		end
+		offered = nil
+		generation += 1
+		local mine = generation
+		backdrop.Modal = false
+		GuiService.SelectedObject = nil
+		setOpen(false)
+		for i, tablet in tablets do
+			local y = if i == chosen then 20 else H + 500
+			Theme.tween(tablet, 0.3, { Position = UDim2.fromOffset(tablet.Position.X.Offset, y) }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+		end
+		Theme.tween(backdrop, 0.25, { BackgroundTransparency = 1 })
+		task.delay(0.32, function()
+			if generation == mine then
+				screen.Enabled = false
+				clear()
+			end
+		end)
+	end
+
+	local function choose(slot)
+		if not offered or os.clock() < armedAt then
+			return
+		end
+		local id = offered[slot]
+		if id then
+			api.close(slot)
+			onPick(id)
+		end
+	end
+
+	function api.open(offer, levels)
+		local ids = {}
+		for i = 1, 3 do
+			if offer[i] and cardById[offer[i]] then
+				table.insert(ids, offer[i])
+			end
+		end
+		if #ids == 0 then
+			api.close()
+			return
+		end
+		if offered and table.concat(offered, ",") == table.concat(ids, ",") then
+			return
+		end
+		generation += 1
+		clear()
+		offered = ids
+		armedAt = os.clock() + ARM_DELAY
+		screen.Enabled = true
+		backdrop.Modal = true
+		backdrop.BackgroundTransparency = 1
+		title.TextTransparency = 1
+		Theme.tween(backdrop, 0.3, { BackgroundTransparency = 0.45 })
+		Theme.tween(title, 0.4, { TextTransparency = 0 })
+		setOpen(true)
+
+		local total = #ids * W + (#ids - 1) * GAP
+		local left = (3 * W + 2 * GAP - total) / 2
+		for i, id in ids do
+			local holder, button, edge = buildTablet(cardById[id], levels[id] or 0, i)
+			local x = left + (i - 1) * (W + GAP)
+			holder.Position = UDim2.fromOffset(x, H + 400)
+			holder.Parent = stage
+			local scale = Theme.make("UIScale", { Parent = holder })
+			Theme.tween(holder, 0.5, { Position = UDim2.fromOffset(x, 64) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out, (i - 1) * 0.08)
+
+			local function highlight(on)
+				Theme.tween(scale, 0.15, { Scale = if on then 1.06 else 1 })
+				edge.Color = if on then Color3.new(1, 1, 1) else Theme.iceBright
+				edge.Thickness = if on then 5 else 3
+			end
+			button.MouseEnter:Connect(function() highlight(true) end)
+			button.MouseLeave:Connect(function() highlight(false) end)
+			button.SelectionGained:Connect(function() highlight(true) end)
+			button.SelectionLost:Connect(function() highlight(false) end)
+			button.Activated:Connect(function()
+				choose(i)
+			end)
+			tablets[i] = holder
+			buttons[i] = button
+		end
+
+		if Theme.usingGamepad() then
+			GuiService.SelectedObject = buttons[1]
+		end
+	end
+
+	UserInputService.InputBegan:Connect(function(input)
+		if not offered or UserInputService:GetFocusedTextBox() then
+			return
+		end
+		local slot = KEYS[input.KeyCode]
+		if slot then
+			choose(slot)
+		elseif string.find(input.UserInputType.Name, "Gamepad") and not GuiService.SelectedObject then
+			GuiService.SelectedObject = buttons[1]
+		end
+	end)
+
+	return api
+end
+
+return CardPicker
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="15">
+          <Properties>
+            <string name="Name">FirstPerson</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- First person lock, a small dot crosshair and a gentle head bob.
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
+local UserInputService = game:GetService("UserInputService")
+local StarterGui = game:GetService("StarterGui")
+
+local Theme = require(script.Parent:WaitForChild("Theme"))
+
+local FirstPerson = {}
+
+function FirstPerson.new(playerGui)
+	local player = Players.LocalPlayer
+	player.CameraMode = Enum.CameraMode.LockFirstPerson
+	pcall(function()
+		playerGui.ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor
+	end)
+	for _, kind in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu } do
+		pcall(function()
+			StarterGui:SetCoreGuiEnabled(kind, false)
+		end)
+	end
+
+	local screen = Theme.screen("FrostCrosshair", 0, true, playerGui)
+	local dot = Theme.frame({
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(5, 5),
+		BackgroundColor3 = Theme.iceBright,
+		BackgroundTransparency = 0.15,
+		Parent = screen,
+	})
+	Theme.corner(3, dot)
+	Theme.stroke(Theme.slate, 1, 0.4, dot)
+
+	local phase, weight = 0, 0
+	RunService.RenderStepped:Connect(function(dt)
+		-- The camera scripts hide the cursor in first person; keep it up while a menu is open.
+		if Theme.overlayOpen() then
+			UserInputService.MouseIconEnabled = true
+		end
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if not humanoid then
+			return
+		end
+		local still = GuiService.ReducedMotionEnabled
+		local moving = not still and humanoid.MoveDirection.Magnitude > 0.1 and humanoid.FloorMaterial ~= Enum.Material.Air
+		weight += ((if moving then 1 else 0) - weight) * math.min(1, dt * 8)
+		phase += dt * humanoid.WalkSpeed * 0.55
+		humanoid.CameraOffset = Vector3.new(math.cos(phase * 0.5) * 0.05, math.sin(phase) * 0.09, 0) * weight
+	end)
+
+	local api = {}
+
+	function api.setCrosshair(visible)
+		screen.Enabled = visible
+	end
+
+	return api
+end
+
+return FirstPerson
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="16">
+          <Properties>
+            <string name="Name">Hud</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- Top-left panel: snowflakes, meadow name, frozen percent, progress to the next card.
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Theme = require(script.Parent:WaitForChild("Theme"))
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local Hud = {}
+
+function Hud.new(playerGui)
+	local screen = Theme.screen("FrostHud", 1, false, playerGui)
+	local root = Theme.frame({
+		Position = UDim2.fromOffset(14, 10),
+		Size = UDim2.fromOffset(300, 196),
+		Parent = screen,
+	})
+	Theme.autoScale(root)
+
+	local counter = Theme.panel({ Size = UDim2.fromOffset(230, 68), Parent = root }, 22)
+	local flake = Theme.label({
+		Position = UDim2.fromOffset(10, 8),
+		Size = UDim2.fromOffset(52, 52),
+		Text = "❄",
+		TextSize = 44,
+		TextColor3 = Theme.ice,
+		Font = Theme.titleFont,
+		Parent = counter,
+	})
+	Theme.make("UIStroke", { Color = Theme.iceDeep, Thickness = 1.5, Parent = flake })
+	local amount = Theme.label({
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 70, 0.5, 0),
+		Size = UDim2.new(1, -80, 0, 44),
+		Text = "0",
+		TextSize = 36,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Theme.titleFont,
+		Parent = counter,
+	})
+	local amountScale = Theme.make("UIScale", { Parent = amount })
+	local flakeScale = Theme.make("UIScale", { Parent = flake })
+
+	local meadow = Theme.panel({ Position = UDim2.fromOffset(0, 80), Size = UDim2.fromOffset(300, 116) }, 16)
+	meadow.Parent = root
+	local name = Theme.label({
+		Position = UDim2.fromOffset(14, 8),
+		Size = UDim2.new(1, -92, 0, 24),
+		Text = Config.Biomes[1].name,
+		TextSize = 20,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Font = Theme.titleFont,
+		Parent = meadow,
+	})
+	local percentLabel = Theme.label({
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -14, 0, 8),
+		Size = UDim2.fromOffset(72, 24),
+		Text = "0%",
+		TextSize = 22,
+		TextColor3 = Theme.ice,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Font = Theme.titleFont,
+		Parent = meadow,
+	})
+	local percentBar, setPercent = Theme.bar({ Position = UDim2.fromOffset(14, 40), Size = UDim2.new(1, -28, 0, 14) }, 14)
+	percentBar.Parent = meadow
+	local goalMark = Theme.frame({
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.new(0, 2, 1, 6),
+		BackgroundColor3 = Theme.iceBright,
+		BackgroundTransparency = 0.2,
+		ZIndex = 3,
+		Parent = percentBar,
+	})
+
+	local nextLabel = Theme.label({
+		Position = UDim2.fromOffset(14, 66),
+		Size = UDim2.new(1, -28, 0, 18),
+		Text = "Next card",
+		TextSize = 14,
+		TextColor3 = Theme.muted,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = meadow,
+	})
+	local nextBar, setNext = Theme.bar({ Position = UDim2.fromOffset(14, 92), Size = UDim2.new(1, -28, 0, 8) }, 8)
+	nextBar.Parent = meadow
+
+	local target, shown, nextCost = 0, 0, Config.cardCost(0)
+	local lastPop = 0
+
+	local function refreshNext()
+		setNext(target / math.max(nextCost, 1))
+		nextLabel.Text = `Next card  {Theme.commas(math.min(target, nextCost))} / {Theme.commas(nextCost)}`
+	end
+
+	local function floatGain(gain)
+		local plus = Theme.label({
+			Position = UDim2.fromOffset(240, 22),
+			Size = UDim2.fromOffset(100, 24),
+			Text = "+" .. Theme.commas(gain),
+			TextSize = 22,
+			TextColor3 = Theme.iceBright,
+			TextStrokeTransparency = 0.5,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Font = Theme.titleFont,
+			Parent = root,
+		})
+		Theme.tween(plus, 0.7, { Position = UDim2.fromOffset(240, -4), TextTransparency = 1, TextStrokeTransparency = 1 })
+		task.delay(0.75, function()
+			plus:Destroy()
+		end)
+	end
+
+	RunService.RenderStepped:Connect(function(dt)
+		if shown ~= target then
+			shown += (target - shown) * math.min(1, dt * 12)
+			if math.abs(target - shown) < 0.6 then
+				shown = target
+			end
+			amount.Text = Theme.commas(shown)
+		end
+	end)
+
+	local api = {}
+
+	function api.setBiome(index)
+		local biome = Config.Biomes[index]
+		if biome then
+			name.Text = biome.name
+			goalMark.Position = UDim2.fromScale(biome.goal, 0.5)
+		end
+	end
+
+	function api.setPercent(percent)
+		percentLabel.Text = `{math.floor(math.clamp(percent, 0, 1) * 100 + 1e-6)}%`
+		setPercent(percent)
+	end
+
+	-- instant = true for snapshots, so joining does not count up from zero.
+	function api.setFlakes(flakes, cost, instant)
+		local gain = flakes - target
+		target = flakes
+		nextCost = cost or nextCost
+		if instant then
+			shown = flakes
+			amount.Text = Theme.commas(flakes)
+		elseif gain > 0 and os.clock() - lastPop > 0.12 then
+			lastPop = os.clock()
+			amountScale.Scale = 1.22
+			flakeScale.Scale = 1.3
+			Theme.tween(amountScale, 0.25, { Scale = 1 }, Enum.EasingStyle.Back)
+			Theme.tween(flakeScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+			floatGain(gain)
+		end
+		refreshNext()
+	end
+
+	api.setBiome(1)
+	refreshNext()
+	return api
+end
+
+return Hud
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="LocalScript" referent="17">
+          <Properties>
+            <string name="Name">Main</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- Frostfall client UI and controls. Plants, sky, sound and effects live in src/world.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local modules = script.Parent
+local Theme = require(modules:WaitForChild("Theme"))
+local FirstPerson = require(modules:WaitForChild("FirstPerson"))
+local Hud = require(modules:WaitForChild("Hud"))
+local CardPicker = require(modules:WaitForChild("CardPicker"))
+local Abilities = require(modules:WaitForChild("Abilities"))
+local Banners = require(modules:WaitForChild("Banners"))
+
+local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+local remotes = ReplicatedStorage:WaitForChild("Remotes")
+local function remote(name)
+	return remotes:WaitForChild(name)
+end
+
+local levels = {}
+local gotSnapshot = false
+local biomeShown = nil
+local hinted = false
+
+local view = FirstPerson.new(playerGui)
+local function onOverlay()
+	view.setCrosshair(not Theme.overlayOpen())
+end
+
+local hud = Hud.new(playerGui)
+local picker = CardPicker.new(playerGui, function(cardId)
+	remote("Pick"):FireServer(cardId)
+end, onOverlay)
+local abilities = Abilities.new(playerGui, function()
+	remote("Nova"):FireServer()
+end)
+
+-- Ask for a Snapshot until one arrives. Also used after a restart to resync.
+local requestToken = 0
+local function requestSnapshot()
+	requestToken += 1
+	local mine = requestToken
+	gotSnapshot = false
+	task.spawn(function()
+		while not gotSnapshot and requestToken == mine do
+			remote("Ready"):FireServer()
+			task.wait(1)
+		end
+	end)
+end
+
+local banners = Banners.new(playerGui, function()
+	remote("Restart"):FireServer()
+end, onOverlay)
+
+local function setBiome(index)
+	hud.setBiome(index)
+	if biomeShown ~= index then
+		biomeShown = index
+		banners.showBiome(index)
+	end
+end
+
+remote("Snapshot").OnClientEvent:Connect(function(data)
+	gotSnapshot = true
+	levels = data.levels or {}
+	setBiome(data.biome)
+	hud.setPercent(data.percent)
+	hud.setFlakes(data.flakes, data.nextCost, true)
+	abilities.setLevels(levels, true)
+	if data.finished then
+		picker.close()
+		banners.showFinish(nil)
+		return
+	end
+	banners.hideFinish()
+	if data.offer and #data.offer > 0 then
+		picker.open(data.offer, levels)
+	else
+		picker.close()
+	end
+	if not hinted then
+		hinted = true
+		banners.showHint()
+	end
+end)
+
+remote("Stats").OnClientEvent:Connect(function(flakes, percent, nextCost)
+	hud.setFlakes(flakes, nextCost, false)
+	hud.setPercent(percent)
+end)
+
+remote("Offer").OnClientEvent:Connect(function(offer)
+	banners.hideHint()
+	picker.open(offer, levels)
+end)
+
+remote("Levels").OnClientEvent:Connect(function(new)
+	levels = new
+	abilities.setLevels(levels, false)
+end)
+
+remote("Biome").OnClientEvent:Connect(function(index)
+	local restarted = banners.hideFinish()
+	biomeShown = nil
+	setBiome(index)
+	hud.setPercent(0)
+	if restarted or index == 1 then
+		picker.close()
+		requestSnapshot()
+	end
+end)
+
+remote("NovaFx").OnClientEvent:Connect(function(_, _, cooldown)
+	abilities.startCooldown(cooldown)
+end)
+
+remote("Finished").OnClientEvent:Connect(function(seconds)
+	picker.close()
+	banners.showFinish(seconds)
+end)
+
+requestSnapshot()
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="18">
+          <Properties>
+            <string name="Name">Theme</string>
+            <string name="Source"><![CDATA[--!nonstrict
+-- Frostfall UI style: dark slate panels, ice-blue glow, rounded friendly type.
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local Theme = {}
+
+Theme.slate = Color3.fromRGB(18, 26, 40)
+Theme.slateLight = Color3.fromRGB(34, 48, 70)
+Theme.ice = Color3.fromRGB(140, 214, 255)
+Theme.iceBright = Color3.fromRGB(222, 245, 255)
+Theme.iceDeep = Color3.fromRGB(54, 112, 176)
+Theme.text = Color3.fromRGB(238, 248, 255)
+Theme.muted = Color3.fromRGB(160, 188, 214)
+Theme.titleFont = Enum.Font.FredokaOne
+Theme.bodyFont = Enum.Font.GothamMedium
+
+function Theme.make(className, props, children)
+	local object = Instance.new(className)
+	local parent = nil
+	for key, value in props or {} do
+		if key == "Parent" then
+			parent = value
+		else
+			object[key] = value
+		end
+	end
+	for _, child in children or {} do
+		child.Parent = object
+	end
+	object.Parent = parent
+	return object
+end
+
+local make = Theme.make
+
+function Theme.corner(radius, parent)
+	return make("UICorner", { CornerRadius = UDim.new(0, radius), Parent = parent })
+end
+
+function Theme.stroke(color, thickness, transparency, parent)
+	return make("UIStroke", {
+		Color = color,
+		Thickness = thickness,
+		Transparency = transparency or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = parent,
+	})
+end
+
+function Theme.gradient(top, bottom, parent, rotation)
+	return make("UIGradient", {
+		Color = ColorSequence.new(top, bottom),
+		Rotation = rotation or 90,
+		Parent = parent,
+	})
+end
+
+function Theme.frame(props)
+	props.BorderSizePixel = 0
+	if props.BackgroundTransparency == nil then
+		props.BackgroundTransparency = 1
+	end
+	return make("Frame", props)
+end
+
+function Theme.label(props)
+	props.BackgroundTransparency = 1
+	props.BorderSizePixel = 0
+	props.Font = props.Font or Theme.bodyFont
+	props.TextColor3 = props.TextColor3 or Theme.text
+	props.TextSize = props.TextSize or 16
+	return make("TextLabel", props)
+end
+
+-- Gradient background kept on its own child, so it does not tint the parent's stroke or text.
+function Theme.fill(parent, top, bottom, radius, transparency, rotation)
+	local fill = Theme.frame({
+		Name = "Fill",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = transparency or 0,
+		ZIndex = 0,
+		Parent = parent,
+	})
+	Theme.corner(radius, fill)
+	Theme.gradient(top, bottom, fill, rotation)
+	return fill
+end
+
+-- A frosted slate panel with a soft two-layer glow edge.
+function Theme.panel(props, radius)
+	local transparency = props.BackgroundTransparency or 0.14
+	props.BackgroundTransparency = 1
+	local panel = Theme.frame(props)
+	radius = radius or 16
+	Theme.corner(radius, panel)
+	Theme.fill(panel, Theme.slateLight, Theme.slate, radius, transparency)
+	Theme.stroke(Theme.ice, 1.5, 0.35, panel)
+	local glow = Theme.frame({
+		Name = "Glow",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, 8, 1, 8),
+		ZIndex = 0,
+		Parent = panel,
+	})
+	Theme.corner(radius + 4, glow)
+	Theme.stroke(Theme.ice, 3, 0.82, glow)
+	return panel
+end
+
+-- Frosted progress bar. Returns (bar, setFraction).
+function Theme.bar(props, height)
+	props.Size = props.Size or UDim2.new(1, 0, 0, height)
+	props.BackgroundColor3 = Color3.fromRGB(8, 14, 24)
+	props.BackgroundTransparency = 0.2
+	local bar = Theme.frame(props)
+	Theme.corner(height, bar)
+	Theme.stroke(Theme.ice, 1, 0.55, bar)
+	local fill = Theme.frame({
+		Size = UDim2.fromScale(0, 1),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 0,
+		Visible = false,
+		Parent = bar,
+	})
+	Theme.corner(height, fill)
+	Theme.gradient(Theme.iceBright, Theme.iceDeep, fill)
+	local function set(fraction)
+		fraction = math.clamp(fraction, 0, 1)
+		fill.Visible = fraction > 0.001
+		Theme.tween(fill, 0.25, { Size = UDim2.fromScale(fraction, 1) })
+	end
+	return bar, set
+end
+
+function Theme.tween(object, seconds, goal, style, direction, delay)
+	local tween = TweenService:Create(
+		object,
+		TweenInfo.new(seconds, style or Enum.EasingStyle.Quad, direction or Enum.EasingDirection.Out, 0, false, delay or 0),
+		goal
+	)
+	tween:Play()
+	return tween
+end
+
+function Theme.screen(name, order, fullScreen, parent)
+	return make("ScreenGui", {
+		Name = name,
+		DisplayOrder = order,
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		ScreenInsets = if fullScreen then Enum.ScreenInsets.None else Enum.ScreenInsets.CoreUISafeInsets,
+		Parent = parent,
+	})
+end
+
+-- Calls fn(viewportSize) now and whenever the screen changes size.
+function Theme.onViewport(fn)
+	local connection
+	local function watch()
+		if connection then
+			connection:Disconnect()
+		end
+		local camera = workspace.CurrentCamera
+		if not camera then
+			return
+		end
+		connection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			fn(camera.ViewportSize)
+		end)
+		fn(camera.ViewportSize)
+	end
+	workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(watch)
+	watch()
+end
+
+function Theme.hudScale(viewport)
+	return math.clamp(math.min(viewport.X / 1280, viewport.Y / 720), 0.62, 1.3)
+end
+
+-- Adds a UIScale that follows the screen size. Scales around the object's AnchorPoint.
+function Theme.autoScale(object)
+	local scale = make("UIScale", { Parent = object })
+	Theme.onViewport(function(viewport)
+		scale.Scale = Theme.hudScale(viewport)
+	end)
+	return scale
+end
+
+function Theme.isTouch()
+	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+end
+
+function Theme.usingGamepad()
+	return string.find(UserInputService:GetLastInputType().Name, "Gamepad") ~= nil
+end
+
+function Theme.commas(n)
+	local s = tostring(math.floor(n + 0.5))
+	local out = string.reverse((string.gsub(string.reverse(s), "(%d%d%d)", "%1,")))
+	return (string.gsub(out, "^,", ""))
+end
+
+-- Overlays call this so the cursor shows while any of them is open, and hides again after.
+local openOverlays = {}
+local iconBefore = true
+
+function Theme.setCursorFor(key, open)
+	local wasOpen = next(openOverlays) ~= nil
+	openOverlays[key] = if open then true else nil
+	local isOpen = next(openOverlays) ~= nil
+	if isOpen and not wasOpen then
+		iconBefore = UserInputService.MouseIconEnabled
+		UserInputService.MouseIconEnabled = true
+	elseif wasOpen and not isOpen then
+		UserInputService.MouseIconEnabled = iconBefore
+	end
+end
+
+function Theme.overlayOpen()
+	return next(openOverlays) ~= nil
+end
+
+-- Full screen dim that is also a Modal button, which frees the mouse in first person.
+function Theme.backdrop(parent)
+	return make("TextButton", {
+		Name = "Backdrop",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.fromRGB(6, 12, 24),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		Selectable = false,
+		Modal = true,
+		Parent = parent,
+	})
+end
+
+return Theme
+]]></string>
+          </Properties>
+        </Item>
+      </Item>
+      <Item class="Folder" referent="19">
+        <Properties>
+          <string name="Name">World</string>
+        </Properties>
+        <Item class="ModuleScript" referent="20">
+          <Properties>
+            <string name="Name">AssetIds</string>
+            <string name="Source"><![CDATA[-- Paste uploaded Roblox asset ids here (see README). Empty = built-in fallback.
+return {
+	music = "", -- assets/audio/winter_walk.ogg
+	freeze = "", -- assets/audio/freeze.ogg
+	nova = "", -- assets/audio/cold_snap.ogg
+}
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="21">
+          <Properties>
+            <string name="Name">Build</string>
+            <string name="Source"><![CDATA[--!strict
+-- Small helpers for building scenery out of parts.
+local Build = {}
+
+function Build.part(parent: Instance, size: Vector3, cf: CFrame, color: Color3, material: Enum.Material?, shape: string?): Part
+	local p = Instance.new("Part")
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+	p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	p.Size, p.CFrame, p.Color = size, cf, color
+	p.Material = material or Enum.Material.SmoothPlastic
+	if shape == "ball" then
+		local m = Instance.new("SpecialMesh")
+		m.MeshType = Enum.MeshType.Sphere
+		m.Parent = p
+	elseif shape == "cylinder" then
+		(p :: Part).Shape = Enum.PartType.Cylinder
+	end
+	p.Parent = parent
+	return p
+end
+
+-- A cylinder standing between two points.
+function Build.limb(parent: Instance, a: Vector3, b: Vector3, width: number, color: Color3, material: Enum.Material?): Part
+	local cf = CFrame.lookAt((a + b) / 2, b) * CFrame.Angles(0, math.rad(90), 0)
+	return Build.part(parent, Vector3.new((b - a).Magnitude, width, width), cf, color, material, "cylinder")
+end
+
+return Build
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="22">
+          <Properties>
+            <string name="Name">Critters</string>
+            <string name="Source"><![CDATA[--!strict
+-- Foxes and owls follow server positions smoothly. Uses imported meshes if present.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local Build = require(script.Parent.Build)
+
+local WHITE = Color3.fromRGB(225, 242, 255)
+local BLUE = Color3.fromRGB(120, 190, 255)
+local DARK = Color3.fromRGB(30, 40, 60)
+
+type Critter = { model: Model, pos: Vector3, goal: Vector3, look: Vector3, wings: { BasePart } }
+
+local Critters = {}
+local folder = Instance.new("Folder")
+folder.Name = "Critters"
+folder.Parent = Workspace
+local foxes: { Critter } = {}
+local owls: { Critter } = {}
+
+-- Models face -Z (Roblox forward).
+local function piece(m: Model, size: Vector3, at: Vector3, color: Color3, material: Enum.Material?): BasePart
+	return Build.part(m, size, CFrame.new(at), color, material, "ball")
+end
+
+local function make(kind: string): Critter
+	local m = Instance.new("Model")
+	local wings: { BasePart } = {}
+	local imported = ReplicatedStorage:FindFirstChild("Models")
+	local mesh = imported and imported:FindFirstChild(kind)
+	if mesh then
+		m:Destroy()
+		m = (mesh :: Model):Clone()
+		for _, d in m:GetDescendants() do
+			if d:IsA("BasePart") then d.Anchored, d.CanCollide = true, false end
+		end
+	elseif kind == "Fox" then
+		m.PrimaryPart = piece(m, Vector3.new(1.5, 1.4, 2.8), Vector3.new(0, 1.3, 0), WHITE) :: BasePart
+		piece(m, Vector3.new(1.3, 1.2, 1.3), Vector3.new(0, 2.1, -1.5), WHITE)
+		piece(m, Vector3.new(0.6, 0.5, 0.9), Vector3.new(0, 1.9, -2.2), WHITE)
+		piece(m, Vector3.new(0.2, 0.2, 0.2), Vector3.new(0, 2, -2.65), DARK)
+		for _, s in { -1, 1 } do
+			piece(m, Vector3.new(0.35, 0.9, 0.25), Vector3.new(s * 0.4, 2.85, -1.4), BLUE)
+			piece(m, Vector3.new(0.2, 0.2, 0.15), Vector3.new(s * 0.32, 2.3, -2.08), BLUE, Enum.Material.Neon)
+			for _, z in { -0.8, 0.8 } do
+				piece(m, Vector3.new(0.35, 1.2, 0.35), Vector3.new(s * 0.45, 0.6, z), BLUE)
+			end
+		end
+		piece(m, Vector3.new(1, 1, 2.2), Vector3.new(0, 1.9, 2), WHITE)
+		piece(m, Vector3.new(0.7, 0.7, 0.9), Vector3.new(0, 2.3, 3.1), BLUE)
+	else
+		m.PrimaryPart = piece(m, Vector3.new(1.8, 2.3, 1.7), Vector3.zero, WHITE) :: BasePart
+		piece(m, Vector3.new(1.6, 1.4, 1.4), Vector3.new(0, 1.3, -0.2), WHITE)
+		for _, s in { -1, 1 } do
+			piece(m, Vector3.new(0.45, 0.45, 0.2), Vector3.new(s * 0.33, 1.4, -0.85), Color3.fromRGB(255, 190, 60), Enum.Material.Neon)
+			local w = piece(m, Vector3.new(2.8, 0.25, 1.3), Vector3.new(s * 2, 0.3, 0), BLUE)
+			w:SetAttribute("Side", s)
+			table.insert(wings, w)
+		end
+		piece(m, Vector3.new(0.3, 0.45, 0.4), Vector3.new(0, 1.15, -0.95), DARK)
+	end
+	m.Name = kind
+	m.Parent = folder
+	-- Imported meshes may carry separate wings: remember where they sit so they can flap.
+	for _, d in m:GetDescendants() do
+		if mesh and d:IsA("BasePart") and (d.Name == "WingL" or d.Name == "WingR") then
+			d:SetAttribute("Side", if d.Name == "WingR" then 1 else -1)
+			d:SetAttribute("Rest", m:GetPivot():ToObjectSpace(d.CFrame))
+			table.insert(wings, d)
+		end
+	end
+	return { model = m, pos = Vector3.zero, goal = Vector3.zero, look = Vector3.new(0, 0, -1), wings = wings }
+end
+
+local function sync(list: { Critter }, positions: { Vector3 }, kind: string)
+	for i, p in positions do
+		if not list[i] then
+			list[i] = make(kind)
+			list[i].pos = p
+		end
+		list[i].goal = p
+	end
+	while #list > #positions do
+		(table.remove(list) :: Critter).model:Destroy()
+	end
+end
+
+function Critters.set(data: { foxes: { Vector3 }, owls: { Vector3 } })
+	sync(foxes, data.foxes, "Fox")
+	sync(owls, data.owls, "Owl")
+end
+
+function Critters.update(dt: number, clock: number)
+	for _, list in { foxes, owls } do
+		for i, c in list do
+			local prev = c.pos
+			c.pos = c.pos:Lerp(c.goal, math.min(1, dt * 10))
+			local flat = (c.goal - prev) * Vector3.new(1, 0, 1)
+			if flat.Magnitude > 0.05 then c.look = c.look:Lerp(flat.Unit, math.min(1, dt * 8)) end
+			local bob = if list == foxes then math.abs(math.sin(clock * 9 + i)) * 0.7 else math.sin(clock * 2 + i)
+			local at = c.pos + Vector3.new(0, bob, 0)
+			local root = CFrame.lookAt(at, at + c.look)
+			if c.model.PrimaryPart then
+				local old = c.model:GetPivot()
+				local pivotPart = c.model.PrimaryPart :: BasePart
+				local offset = pivotPart.CFrame:ToObjectSpace(old)
+				c.model:PivotTo(root * offset)
+			else
+				c.model:PivotTo(root)
+			end
+			for _, w in c.wings do
+				local s = w:GetAttribute("Side") :: number
+				local flap = CFrame.Angles(0, 0, s * math.sin(clock * 9 + i) * 0.6)
+				local rest = w:GetAttribute("Rest")
+				if rest then
+					-- Turn about the shoulder, half a wing width in from the wing's centre.
+					local shoulder = CFrame.new((rest :: CFrame).Position - Vector3.new(s * w.Size.X / 2, -w.Size.Y / 4, 0))
+					w.CFrame = root * shoulder * flap * shoulder:Inverse() * (rest :: CFrame)
+				else
+					w.CFrame = root * CFrame.new(0, 0.3, 0) * flap * CFrame.new(s * 2, 0, 0)
+				end
+			end
+		end
+	end
+end
+
+return Critters
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="23">
+          <Properties>
+            <string name="Name">Effects</string>
+            <string name="Source"><![CDATA[--!strict
+-- Sparkles on freezing plants, the Cold Snap ring, music and sounds.
+local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local Build = require(script.Parent.Build)
+local Ids = require(script.Parent.AssetIds)
+
+local Effects = {}
+local folder = Instance.new("Folder")
+folder.Name = "Effects"
+folder.Parent = Workspace
+
+local pool: { { part: Part, emitter: ParticleEmitter } } = {}
+for i = 1, 16 do
+	local part = Build.part(folder, Vector3.new(1, 1, 1), CFrame.new(0, -50, 0), Color3.new(1, 1, 1))
+	part.Transparency = 1
+	local e = Instance.new("ParticleEmitter")
+	e.Enabled = false
+	e.Lifetime = NumberRange.new(0.4, 0.9)
+	e.Speed = NumberRange.new(3, 7)
+	e.SpreadAngle = Vector2.new(180, 180)
+	e.Size = NumberSequence.new(0.3, 0)
+	e.Color = ColorSequence.new(Color3.fromRGB(200, 235, 255))
+	e.LightEmission = 1
+	e.Parent = part
+	pool[i] = { part = part, emitter = e }
+end
+
+local function sound(id: string, fallback: string, volume: number, looped: boolean): Sound
+	local s = Instance.new("Sound")
+	s.SoundId = if id ~= "" then id else fallback
+	s.Volume, s.Looped = volume, looped
+	s.Parent = SoundService
+	return s
+end
+
+local music = sound(Ids.music, "", 0.35, true)
+local freeze = sound(Ids.freeze, "rbxasset://sounds/electronicpingshort.wav", 0.12, false)
+local nova = sound(Ids.nova, "rbxasset://sounds/swoosh.wav", 0.5, false)
+if Ids.music ~= "" then music:Play() end
+
+local nextPool = 0
+local lastChime = 0
+local step = 0
+local SCALE = { 1, 1.122, 1.26, 1.498, 1.682 } -- pentatonic
+
+function Effects.sparkle(position: Vector3)
+	nextPool = nextPool % #pool + 1
+	local p = pool[nextPool]
+	p.part.CFrame = CFrame.new(position)
+	p.emitter:Emit(8)
+	if os.clock() - lastChime > 0.09 then
+		lastChime = os.clock()
+		step = step % (#SCALE * 2) + 1
+		freeze.PlaybackSpeed = SCALE[(step - 1) % #SCALE + 1] * (if step > #SCALE then 2 else 1)
+		SoundService:PlayLocalSound(freeze)
+	end
+end
+
+function Effects.nova(position: Vector3, radius: number)
+	SoundService:PlayLocalSound(nova)
+	local ring = Build.part(folder, Vector3.new(0.6, 2, 2), CFrame.new(position.X, 1.5, position.Z) * CFrame.Angles(0, 0, math.pi / 2),
+		Color3.fromRGB(170, 225, 255), Enum.Material.Neon, "cylinder")
+	ring.Transparency = 0.4
+	local t = TweenService:Create(ring, TweenInfo.new(0.55, Enum.EasingStyle.Quad), { Size = Vector3.new(0.6, radius * 2, radius * 2), Transparency = 1 })
+	t.Completed:Connect(function() ring:Destroy() end)
+	t:Play()
+end
+
+return Effects
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="24">
+          <Properties>
+            <string name="Name">Plants</string>
+            <string name="Source"><![CDATA[--!strict
+-- Renders the field. One plant per cell; freezing is animated, only nearby plants sway.
+local Workspace = game:GetService("Workspace")
+local Config = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Config"))
+local Build = require(script.Parent.Build)
+
+local ICE = Color3.fromRGB(175, 225, 255)
+local ICE_DEEP = Color3.fromRGB(110, 165, 215)
+local SNOW = Color3.fromRGB(232, 242, 255)
+local SWAY_RADIUS = 36
+local FREEZE_TIME = 0.55
+
+type Plant = {
+	base: Vector3, yaw: number, lean: number, phase: number, height: number,
+	parts: { BasePart }, offsets: { CFrame }, tile: BasePart, frozen: boolean,
+}
+
+local Plants = {}
+local plants: { Plant } = {}
+local folder = Instance.new("Folder")
+folder.Name = "Field"
+folder.Parent = Workspace
+local animating: { [number]: number } = {} -- index -> progress 0..1
+local biome = Config.Biomes[1]
+
+local function pose(plant: Plant, angle: number, list: { BasePart }, cfs: { CFrame })
+	local root = CFrame.new(plant.base) * CFrame.Angles(0, plant.yaw, 0) * CFrame.Angles(angle, 0, 0)
+	for k, part in plant.parts do
+		table.insert(list, part)
+		table.insert(cfs, root * plant.offsets[k])
+	end
+end
+
+local function add(plant: Plant, size: Vector3, offset: CFrame, color: Color3, shape: string?)
+	local p = Build.part(folder, size, CFrame.new(plant.base) * offset, color, nil, shape)
+	table.insert(plant.parts, p)
+	table.insert(plant.offsets, offset)
+end
+
+function Plants.load(biomeIndex: number)
+	biome = Config.Biomes[biomeIndex] or Config.Biomes[1]
+	folder:ClearAllChildren()
+	table.clear(plants)
+	table.clear(animating)
+	local rng = Random.new(1000 + biomeIndex)
+	for i = 1, Config.GRID * Config.GRID do
+		local jitter = Vector3.new(rng:NextNumber(-1, 1), 0, rng:NextNumber(-1, 1))
+		local h = biome.height * rng:NextNumber(0.75, 1.15)
+		local tile = Build.part(folder, Vector3.new(Config.CELL, 0.1, Config.CELL),
+			CFrame.new(Config.cellPosition(i) + Vector3.new(0, 0.02, 0)), SNOW, Enum.Material.Snow)
+		tile.Transparency = 1
+		local plant: Plant = {
+			base = Config.cellPosition(i) + jitter, yaw = rng:NextNumber(0, math.pi * 2),
+			lean = rng:NextNumber(-0.12, 0.12), phase = rng:NextNumber(0, 6), height = h,
+			parts = {}, offsets = {}, tile = tile, frozen = false,
+		}
+		add(plant, Vector3.new(0.16, h, 0.16), CFrame.new(0, h / 2, 0), biome.stem)
+		add(plant, Vector3.new(0.9, 0.12, 0.35), CFrame.new(0.35, h * 0.35, 0) * CFrame.Angles(0, 0, 0.6), biome.stem, "ball")
+		local tilt = CFrame.new(0, h, 0) * CFrame.Angles(rng:NextNumber(0.15, 0.5), 0, 0)
+		add(plant, Vector3.new(1.25, 0.38, 1.25) * (0.7 + biome.height * 0.14), tilt, biome.head, "ball")
+		add(plant, Vector3.new(0.5, 0.45, 0.5), tilt * CFrame.new(0, 0.12, 0), biome.accent, "ball")
+		pose(plant, plant.lean, {}, {})
+		plants[i] = plant
+		local list, cfs = {}, {}
+		pose(plant, plant.lean, list, cfs)
+		Workspace:BulkMoveTo(list, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+		if i % 512 == 0 then task.wait() end
+	end
+end
+
+local function finish(plant: Plant)
+	for k, part in plant.parts do
+		part.Color = if k <= 2 then ICE_DEEP elseif k == 3 then ICE else SNOW
+		part.Material = if k == 3 then Enum.Material.Glass else Enum.Material.Ice
+	end
+	plant.tile.Transparency = 0
+end
+
+function Plants.freeze(indices: { number }, instant: boolean?)
+	for _, i in indices do
+		local plant = plants[i]
+		if plant and not plant.frozen then
+			plant.frozen = true
+			if instant then
+				finish(plant)
+			else
+				animating[i] = 0
+			end
+		end
+	end
+end
+
+function Plants.positionOf(i: number): Vector3?
+	local p = plants[i]
+	return if p then p.base + Vector3.new(0, p.height, 0) else nil
+end
+
+function Plants.update(dt: number, clock: number, camera: Vector3)
+	local list, cfs = {}, {}
+	for i, t in animating do
+		local plant = plants[i]
+		local n = math.min(1, t + dt / FREEZE_TIME)
+		for k, part in plant.parts do
+			local from = if k <= 2 then biome.stem elseif k == 3 then biome.head else biome.accent
+			local to = if k <= 2 then ICE_DEEP elseif k == 3 then ICE else SNOW
+			part.Color = from:Lerp(to, n)
+		end
+		plant.tile.Transparency = 1 - n
+		pose(plant, plant.lean + math.sin(n * math.pi * 3) * (1 - n) * 0.25, list, cfs)
+		if n >= 1 then
+			finish(plant)
+			animating[i] = nil
+		else
+			animating[i] = n
+		end
+	end
+	local cx, cz = Config.indexAt(camera)
+	local r = math.ceil(SWAY_RADIUS / Config.CELL)
+	for z = math.max(0, cz - r), math.min(Config.GRID - 1, cz + r) do
+		for x = math.max(0, cx - r), math.min(Config.GRID - 1, cx + r) do
+			local plant = plants[z * Config.GRID + x + 1]
+			if plant and not plant.frozen then
+				local wind = math.sin(clock * 1.7 + plant.phase + plant.base.X * 0.08) * 0.09
+				pose(plant, plant.lean + wind, list, cfs)
+			end
+		end
+	end
+	if #list > 0 then
+		Workspace:BulkMoveTo(list, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+end
+
+return Plants
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="25">
+          <Properties>
+            <string name="Name">Scenery</string>
+            <string name="Source"><![CDATA[--!strict
+-- Ground, hills, pines, standing stones and one landmark per meadow.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Build = require(script.Parent.Build)
+
+local Scenery = {}
+local half = Config.GRID * Config.CELL / 2
+local folder = Instance.new("Folder")
+folder.Name = "Scenery"
+folder.Parent = Workspace
+
+local rng = Random.new(7)
+local STONE = Color3.fromRGB(110, 112, 125)
+local BARK = Color3.fromRGB(70, 48, 38)
+
+local function around(angle: number, radius: number): Vector3
+	return Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
+end
+
+local function pine(parent: Instance, at: Vector3, s: number)
+	Build.limb(parent, at, at + Vector3.new(0, 7 * s, 0), 2 * s, BARK, Enum.Material.Wood)
+	local green = Color3.fromRGB(38, 82, 62):Lerp(Color3.fromRGB(60, 105, 70), rng:NextNumber())
+	for tier = 0, 4 do
+		local w = (12 - tier * 2.2) * s
+		Build.part(parent, Vector3.new(w, 4.5 * s, w), CFrame.new(at + Vector3.new(0, (6 + tier * 2.6) * s, 0)),
+			green, Enum.Material.Grass, "ball")
+	end
+end
+
+local hills = Instance.new("Folder", folder)
+local lawn = Build.part(folder, Vector3.new(1400, 4, 1400), CFrame.new(0, -2.1, 0), Color3.fromRGB(70, 100, 58), Enum.Material.Grass)
+lawn.CanCollide = true
+local soil = Build.part(folder, Vector3.new(half * 2 + 6, 0.2, half * 2 + 6), CFrame.new(0, -0.11, 0), Config.Biomes[1].ground, Enum.Material.Ground)
+
+for i = 1, 26 do
+	local at = around(i / 26 * math.pi * 2, rng:NextNumber(300, 380))
+	local h = rng:NextNumber(50, 130)
+	Build.part(hills, Vector3.new(h * 2.2, h, h * 2.2), CFrame.new(at), Color3.fromRGB(78, 100, 88), Enum.Material.Slate, "ball")
+	Build.part(hills, Vector3.new(h * 0.8, h * 0.28, h * 0.8), CFrame.new(at + Vector3.new(0, h * 0.42, 0)),
+		Color3.fromRGB(232, 240, 250), Enum.Material.Snow, "ball")
+end
+for _ = 1, 90 do
+	pine(folder, around(rng:NextNumber(0, math.pi * 2), rng:NextNumber(half * 1.5, half * 2.4)), rng:NextNumber(0.8, 1.7))
+end
+for i = 1, 9 do
+	local at = around(i / 9 * math.pi * 2, half + 14)
+	Build.part(folder, Vector3.new(4, rng:NextNumber(9, 16), 2.5),
+		CFrame.new(at + Vector3.new(0, 5, 0)) * CFrame.Angles(rng:NextNumber(-0.1, 0.1), rng:NextNumber(0, 3), rng:NextNumber(-0.1, 0.1)),
+		STONE, Enum.Material.Slate)
+end
+-- Low invisible wall so players stay near the meadow.
+for side = 0, 3 do
+	local cf = CFrame.Angles(0, side * math.pi / 2, 0) * CFrame.new(0, 20, half + 10)
+	local wall = Build.part(folder, Vector3.new(half * 2 + 22, 40, 2), cf, STONE)
+	wall.Transparency, wall.CanCollide = 1, true
+end
+
+local landmark = Instance.new("Folder", folder)
+
+-- Clover: an ancient silver-leaf tree.
+local function greatTree(at: Vector3)
+	local top = at + Vector3.new(4, 34, 0)
+	Build.limb(landmark, at, at + Vector3.new(-2, 18, 1), 11, BARK, Enum.Material.Wood)
+	Build.limb(landmark, at + Vector3.new(-2, 17, 1), top, 8, BARK, Enum.Material.Wood)
+	for i = 1, 9 do
+		local tip = top + Vector3.new(rng:NextNumber(-26, 26), rng:NextNumber(2, 20), rng:NextNumber(-16, 16))
+		Build.limb(landmark, top - Vector3.new(0, rng:NextNumber(0, 10), 0), tip, 2.4, BARK, Enum.Material.Wood)
+		for _ = 1, 4 do
+			local s = rng:NextNumber(10, 18)
+			Build.part(landmark, Vector3.new(s, s * 0.7, s), CFrame.new(tip + Vector3.new(rng:NextNumber(-7, 7), rng:NextNumber(-3, 6), rng:NextNumber(-7, 7))),
+				Color3.fromRGB(170, 215, 190):Lerp(Color3.fromRGB(225, 240, 235), i / 9), Enum.Material.Grass, "ball")
+		end
+	end
+end
+
+-- Poppy: a ruined bell arch.
+local function bellArch(at: Vector3)
+	for _, side in { -1, 1 } do
+		for k = 0, 6 do
+			Build.part(landmark, Vector3.new(8, 5, 8), CFrame.new(at + Vector3.new(side * 13, 2.5 + k * 5, 0)) * CFrame.Angles(0, rng:NextNumber(-0.12, 0.12), 0),
+				STONE:Lerp(Color3.fromRGB(150, 130, 120), rng:NextNumber()), Enum.Material.Brick)
+		end
+	end
+	Build.part(landmark, Vector3.new(38, 6, 9), CFrame.new(at + Vector3.new(0, 38, 0)), STONE, Enum.Material.Slate)
+	Build.limb(landmark, at + Vector3.new(0, 35, 0), at + Vector3.new(0, 30, 0), 1, BARK)
+	Build.part(landmark, Vector3.new(11, 12, 11), CFrame.new(at + Vector3.new(0, 25, 0)), Color3.fromRGB(176, 128, 60), Enum.Material.Metal, "ball")
+end
+
+-- Sunflower: a lighthouse on the plain.
+local function lighthouse(at: Vector3)
+	for k = 0, 5 do
+		local w = 18 - k * 1.8
+		Build.limb(landmark, at + Vector3.new(0, k * 8, 0), at + Vector3.new(0, (k + 1) * 8, 0), w,
+			if k % 2 == 0 then Color3.fromRGB(235, 230, 220) else Color3.fromRGB(70, 90, 130), Enum.Material.Concrete)
+	end
+	local lamp = Build.part(landmark, Vector3.new(8, 8, 8), CFrame.new(at + Vector3.new(0, 52, 0)), Color3.fromRGB(255, 210, 120), Enum.Material.Neon, "ball")
+	local light = Instance.new("PointLight")
+	light.Range, light.Brightness, light.Color = 60, 3, lamp.Color
+	light.Parent = lamp
+	Build.part(landmark, Vector3.new(13, 6, 13), CFrame.new(at + Vector3.new(0, 58, 0)), Color3.fromRGB(70, 90, 130), Enum.Material.Metal, "ball")
+end
+
+-- Lavender: a ring of violet crystals.
+local function crystals(at: Vector3)
+	for i = -4, 4 do
+		local base = at + Vector3.new(i * 7, 0, math.abs(i) * 3)
+		local h = 46 - math.abs(i) * 8 + rng:NextNumber(-3, 3)
+		local tip = base + Vector3.new(i * 2.5, h, rng:NextNumber(-4, 4))
+		local p = Build.limb(landmark, base, tip, 6 - math.abs(i) * 0.6, Color3.fromRGB(160, 130, 240), Enum.Material.Glass)
+		p.Transparency = 0.2
+		Build.part(landmark, Vector3.new(3, 3, 3), CFrame.new(tip), Color3.fromRGB(215, 195, 255), Enum.Material.Neon, "ball")
+	end
+end
+
+-- Foxglove: giant glowing mushrooms of the fen.
+local function mushrooms(at: Vector3)
+	for i, x in { -30, -6, 22, 40 } do
+		local h = ({ 24, 46, 32, 18 })[i]
+		local base = at + Vector3.new(x, 0, rng:NextNumber(-10, 10))
+		Build.limb(landmark, base, base + Vector3.new(0, h, 0), h * 0.16, Color3.fromRGB(225, 220, 205))
+		Build.part(landmark, Vector3.new(h * 0.85, h * 0.3, h * 0.85), CFrame.new(base + Vector3.new(0, h, 0)),
+			Color3.fromRGB(70, 160, 160), Enum.Material.SmoothPlastic, "ball")
+		for k = 0, 5 do
+			local a = k / 6 * math.pi * 2
+			Build.part(landmark, Vector3.new(2, 1, 2), CFrame.new(base + Vector3.new(math.cos(a) * h * 0.3, h + h * 0.1, math.sin(a) * h * 0.3)),
+				Color3.fromRGB(170, 255, 230), Enum.Material.Neon, "ball")
+		end
+	end
+end
+
+-- Emberbloom: the last bonfire of summer.
+local function bonfire(at: Vector3)
+	for i = 0, 7 do
+		local a = i / 8 * math.pi * 2
+		Build.limb(landmark, at + Vector3.new(math.cos(a) * 16, 0, math.sin(a) * 16), at + Vector3.new(0, 24, 0), 3.5, BARK, Enum.Material.Wood)
+	end
+	local core = Build.part(landmark, Vector3.new(14, 26, 14), CFrame.new(at + Vector3.new(0, 14, 0)), Color3.fromRGB(255, 120, 30), Enum.Material.Neon, "ball")
+	local fire = Instance.new("Fire")
+	fire.Size, fire.Heat = 30, 25
+	fire.Parent = core
+	local light = Instance.new("PointLight")
+	light.Range, light.Brightness, light.Color = 60, 4, core.Color
+	light.Parent = core
+end
+
+function Scenery.load(biomeIndex: number)
+	landmark:ClearAllChildren()
+	soil.Color = (Config.Biomes[biomeIndex] or Config.Biomes[1]).ground
+	local at = Vector3.new(0, 0, -(half + 55))
+	local builders = { greatTree, bellArch, lighthouse, crystals, mushrooms, bonfire }
+	builders[biomeIndex](at)
+end
+
+return Scenery
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="26">
+          <Properties>
+            <string name="Name">Sky</string>
+            <string name="Source"><![CDATA[--!strict
+-- Mood: warm afternoon at 0 percent, clear aurora night at 100 percent. Plus falling snow.
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local Build = require(script.Parent.Build)
+
+local Sky = {}
+
+local function new(class: string, parent: Instance, props: { [string]: any }): any
+	local o = Instance.new(class)
+	for k, v in props do (o :: any)[k] = v end
+	o.Parent = parent
+	return o
+end
+
+Lighting:ClearAllChildren()
+local atmosphere = new("Atmosphere", Lighting, { Density = 0.28, Haze = 1.4, Glare = 0.2 })
+local grade = new("ColorCorrectionEffect", Lighting, {})
+new("BloomEffect", Lighting, { Intensity = 0.5, Size = 28, Threshold = 1.3 })
+new("SunRaysEffect", Lighting, { Intensity = 0.06, Spread = 0.7 })
+new("Sky", Lighting, { StarCount = 5000 })
+
+local folder = new("Folder", Workspace, { Name = "SkyFx" })
+local aurora: { BasePart } = {}
+for band = 1, 3 do
+	for i = 0, 27 do
+		local a = math.rad(-95 + i * 7) + band * 0.5
+		local r = 420 + band * 40
+		local pos = Vector3.new(math.sin(a) * r, 150 + band * 28 + math.sin(i * 0.7) * 22, -math.cos(a) * r)
+		local p = Build.part(folder, Vector3.new(r * math.rad(7.4), 60, 1), CFrame.lookAt(pos, Vector3.new(0, pos.Y, 0)),
+			Color3.fromRGB(70, 255, 190):Lerp(Color3.fromRGB(150, 110, 255), (band - 1) / 2), Enum.Material.Neon)
+		p.Transparency = 1
+		p:SetAttribute("Phase", i * 0.45 + band)
+		p:SetAttribute("Y", pos.Y)
+		table.insert(aurora, p)
+	end
+end
+
+local snowAnchor = Build.part(folder, Vector3.new(90, 1, 90), CFrame.new(0, 30, 0), Color3.new(1, 1, 1))
+snowAnchor.Transparency = 1
+local snow = new("ParticleEmitter", snowAnchor, {
+	Rate = 0, Lifetime = NumberRange.new(6, 8), Speed = NumberRange.new(4, 7), EmissionDirection = Enum.NormalId.Bottom,
+	Size = NumberSequence.new(0.18), SpreadAngle = Vector2.new(15, 15), LightEmission = 0.6,
+	Acceleration = Vector3.new(1, 0, 0.5),
+})
+
+local shown = 0
+local target = 0
+function Sky.setProgress(p: number)
+	target = math.clamp(p, 0, 1)
+end
+
+local function mix(a: Color3, b: Color3, t: number): Color3
+	return a:Lerp(b, t)
+end
+
+local accumulator = 0
+function Sky.update(dt: number, clock: number, camera: Vector3)
+	shown += (target - shown) * math.min(1, dt * 1.5)
+	local t = shown
+	snowAnchor.CFrame = CFrame.new(camera.X, camera.Y + 24, camera.Z)
+	accumulator += dt
+	if accumulator < 0.1 then return end
+	accumulator = 0
+	Lighting.ClockTime = 15.5 + t * 7
+	Lighting.Brightness = 2.6 - t * 0.9
+	Lighting.Ambient = mix(Color3.fromRGB(110, 100, 90), Color3.fromRGB(70, 90, 140), t)
+	Lighting.OutdoorAmbient = mix(Color3.fromRGB(140, 130, 120), Color3.fromRGB(95, 125, 185), t)
+	atmosphere.Color = mix(Color3.fromRGB(255, 214, 170), Color3.fromRGB(120, 165, 220), t)
+	atmosphere.Decay = mix(Color3.fromRGB(255, 150, 100), Color3.fromRGB(30, 45, 95), t)
+	grade.TintColor = mix(Color3.fromRGB(255, 244, 230), Color3.fromRGB(215, 232, 255), t)
+	grade.Saturation = 0.15 - t * 0.1
+	grade.Contrast = 0.05 + t * 0.08
+	snow.Rate = t * t * 220
+	for _, p in aurora do
+		local phase = p:GetAttribute("Phase") :: number
+		p.Transparency = 1 - math.max(0, t - 0.35) * (0.28 + 0.12 * math.sin(clock * 0.8 + phase))
+		local pos = p.Position
+		p.CFrame = p.CFrame.Rotation + Vector3.new(pos.X, (p:GetAttribute("Y") :: number) + math.sin(clock * 0.5 + phase) * 9, pos.Z)
+	end
+end
+
+return Sky
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="LocalScript" referent="27">
+          <Properties>
+            <string name="Name">World</string>
+            <string name="Source"><![CDATA[--!strict
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local Plants = require(script.Parent.Plants)
+local Sky = require(script.Parent.Sky)
+local Scenery = require(script.Parent.Scenery)
+local Critters = require(script.Parent.Critters)
+local Effects = require(script.Parent.Effects)
+
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local function event(name: string): RemoteEvent
+	return Remotes:WaitForChild(name) :: RemoteEvent
+end
+
+local biome = 0
+local loading = false
+local pending: { number } = {}
+
+local function loadBiome(index: number, frozen: { number }?)
+	biome, loading = index, true
+	table.clear(pending)
+	Scenery.load(index)
+	Plants.load(index)
+	if frozen then Plants.freeze(frozen, true) end
+	Plants.freeze(pending, true)
+	loading = false
+end
+
+event("Snapshot").OnClientEvent:Connect(function(data)
+	Sky.setProgress(data.percent)
+	if data.biome ~= biome and not loading then loadBiome(data.biome, data.frozen) end
+end)
+event("Biome").OnClientEvent:Connect(function(index: number)
+	Sky.setProgress(0)
+	loadBiome(index)
+end)
+event("Froze").OnClientEvent:Connect(function(indices: { number })
+	if loading then
+		table.move(indices, 1, #indices, #pending + 1, pending)
+		return
+	end
+	Plants.freeze(indices)
+	for k = 1, #indices, math.max(1, #indices // 6) do
+		local at = Plants.positionOf(indices[k])
+		if at then Effects.sparkle(at) end
+	end
+end)
+event("Stats").OnClientEvent:Connect(function(data, percent)
+	-- Accepts either a table or positional (flakes, percent, nextCost).
+	Sky.setProgress(if type(data) == "table" then data.percent else percent)
+end)
+event("Helpers").OnClientEvent:Connect(Critters.set)
+event("NovaFx").OnClientEvent:Connect(function(position: Vector3, radius: number)
+	Effects.nova(position, radius)
+end)
+
+task.spawn(function()
+	while biome == 0 do
+		event("Ready"):FireServer()
+		task.wait(2)
+	end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+	local clock = os.clock()
+	local camera = (Workspace.CurrentCamera :: Camera).CFrame.Position
+	Plants.update(dt, clock, camera)
+	Sky.update(dt, clock, camera)
+	Critters.update(dt, clock)
+end)
+]]></string>
+          </Properties>
+        </Item>
+      </Item>
+    </Item>
+  </Item>
+</roblox>
