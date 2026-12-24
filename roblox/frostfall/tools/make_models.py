@@ -240,7 +240,7 @@ def crystal(base, tip, radius):
     return o
 
 
-def shade_folds(furs, everything, reach=0.8, strength=1.0):
+def shade_folds(furs, everything, reach=0.8, strength=1.0, soft=FROST, deep=GLACIER):
     """Tints creases and undersides blue (baked occlusion), so the white coat keeps its shape in flat light."""
     verts, faces = [], []
     for o in everything:
@@ -265,7 +265,7 @@ def shade_folds(furs, everything, reach=0.8, strength=1.0):
                     dist = tree.ray_cast(v.co + v.normal * 0.02, r, reach)[3]
                     light += w * (1 if dist is None else dist / reach * 0.6)
             dark = (1 - light / total) * strength if total else 0
-            tint = mix(mix(WHITE, FROST, dark * 2.2), GLACIER, dark * 1.6 - 0.35)
+            tint = mix(mix(WHITE, soft, dark * 2.2), deep, dark * 1.6 - 0.35)
             c = cols[v.index].color
             cols[v.index].color = (c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], 1)
 
@@ -280,137 +280,160 @@ def export(objs, name):
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 
-# ---- Rime Fox, a chunky cub: soft white fur, glacier blue paws, ears and tail tip. Blender Z up, faces +Y. ----
-skin = chain([((0, -0.62, 1.08), 0.54), ((0, 0.0, 1.08), 0.52), ((0, 0.34, 1.2), 0.58), ((0, 0.52, 1.55), 0.55)])
+# ---- Rime Fox: a faceted round cub in a frost fur scarf. Blender Z up, faces +Y. ----
+MILK, LILAC = lin((243, 241, 252)), lin((214, 210, 236))
+SCARF, SHADE, INNER, NIGHT = lin((178, 210, 252)), lin((164, 196, 250)), lin((150, 184, 244)), lin((38, 46, 108))
+
+
+def flat(o):
+    o.data.polygons.foreach_set("use_smooth", [False] * len(o.data.polygons))
+    return o
+
+
+def tinted(o, colour):
+    paint(o, lambda p, n: colour)
+    return o
+
+
+def hull(points):
+    """The convex hull of a few corner points."""
+    bm = bmesh.new()
+    for p in points:
+        bm.verts.new(p)
+    bmesh.ops.convex_hull(bm, input=bm.verts)
+    me = bpy.data.meshes.new("m")
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new("m", me)
+    bpy.context.scene.collection.objects.link(o)
+    return o
+
+
+def facet(parts, tris, smooth=5, soft_above=99):
+    """Fuses the parts, then cuts the skin down to a few mirrored facets. Faces above soft_above stay smooth."""
+    o = join(parts, "skin")
+    apply(o, "REMESH", mode="VOXEL", voxel_size=0.06)
+    apply(o, "SMOOTH", factor=0.6, iterations=smooth)
+    n = sum(len(p.vertices) - 2 for p in o.data.polygons)
+    apply(o, "DECIMATE", ratio=tris / n, use_symmetry=True, symmetry_axis="X")
+    o.data.polygons.foreach_set("use_smooth", [f.center.z > soft_above for f in o.data.polygons])
+    return tinted(o, MILK)
+
+
+def shell(rings):
+    k = len(rings[0])
+    return mesh([v for q in rings for v in q], [(i * k + j, i * k + (j + 1) % k, (i + 1) * k + (j + 1) % k, (i + 1) * k + j) for i in range(len(rings) - 1) for j in range(k)], smooth=False)
+
+
+def both(points):
+    return [(x * s, y, z) for x, y, z in points for s in (-1, 1)]
+
+
+egg = []  # one round egg, cut into broad facets
+for row, (z, w) in enumerate(((0.25, 0.68), (0.42, 0.89), (0.86, 1.0), (1.36, 1.0), (1.82, 0.88), (2.2, 0.7))):
+    for k in range(12):
+        a = (k + 0.5 * (row % 2)) / 12 * math.tau
+        egg.append((math.sin(a) * w * 1.62, math.cos(a) * w * 1.46, z + 0.05 * math.sin(k * 2.4 + row)))
+coat = [tinted(flat(hull(egg)), MILK)]
+
+# Wide head: a dome, a wedge that ends in the cheek points, and a short snout.
+head = facet([
+    ball((0, 0.4, 2.86), (2.58, 2.3, 1.84)),
+    hull(both([(1.68, 0.28, 2.68), (1.36, 0.45, 2.3), (0.85, 0.95, 2.06), (1.3, 0.5, 3.05), (1.1, 0.95, 2.9), (0.95, 1.22, 2.5), (0.62, 1.52, 2.42), (0.55, 1.42, 2.1), (0.8, -0.5, 2.5), (1.2, -0.1, 2.75), (0, 1.5, 1.9), (0, -0.4, 2.2)])),
+    hull(both([(0.15, 2.04, 2.74), (0.17, 1.95, 2.4), (0.4, 1.35, 2.93), (0.62, 1.25, 2.6), (0.55, 1.4, 2.2), (0.2, 1.72, 2.04), (0, 1.74, 2.0)])),
+], 900, smooth=7, soft_above=1.95)
+coat.append(head)
+
+hollows = []
 for s in (-1, 1):
-    skin += chain([((s * 0.34, 0.42, 0.95), 0.33), ((s * 0.38, 0.45, 0.3), 0.25)])
-    skin.append(ball((s * 0.36, -0.62, 0.88), (0.66, 0.92, 0.95)))  # thigh
-    skin += chain([((s * 0.39, -0.66, 0.7), 0.31), ((s * 0.4, -0.68, 0.3), 0.25)])
-    for y in (0.52, -0.6):  # chunky paws with three toes
-        skin.append(ball((s * 0.39, y, 0.2), (0.6, 0.62, 0.42)))
-        for t in (-0.17, 0, 0.17):
-            skin.append(ball((s * 0.39 + t, y + 0.25 - abs(t) * 0.35, 0.16), (0.23, 0.32, 0.31)))
-body = Fur()
-for s in (-1, 1):  # shaggy flanks and haunches
-    body.normal = Vector((s, 0, 0))
-    for x, y, z, ln, r in ((0.46, 0.05, 1.0, 0.48, 0.18), (0.56, -0.42, 1.08, 0.55, 0.2), (0.6, -0.72, 1.0, 0.55, 0.2), (0.5, -0.98, 1.0, 0.5, 0.18)):
-        body.lock((s * x, y, z), (s * 0.15, -0.45, -1), ln, r, (s * 0.05, -0.1, 0))
+    for y in (0.68, -0.64):  # stubby feet
+        rings = [[Vector((s * 0.68 + math.copysign(min(abs(math.cos(a)) * 1.25, 1), math.cos(a)) * w, y + math.copysign(min(abs(math.sin(a)) * 1.25, 1), math.sin(a)) * w, z))
+                  for a in ((k + 0.5) / 8 * math.tau for k in range(8))] for z, w in ((0, 0.265), (0.07, 0.32), (0.5, 0.325))]
+        coat.append(tinted(loft(rings, smooth=False), MILK))
+
+    # Ears: a white cup with a blue hollow.
+    rim = [Vector((s * x, y, z)) for x, y, z in ((0.34, 0.8, 3.66), (0.6, 0.74, 3.86), (0.86, 0.65, 4.01), (1.1, 0.56, 4.09), (1.33, 0.47, 4.11), (1.42, 0.42, 3.78), (1.43, 0.38, 3.45), (1.28, 0.36, 2.95), (0.8, 0.6, 3.05))]
+    mid = sum(rim, Vector()) / len(rim)
+    lip = [mid + (p - mid) * 0.69 for p in rim]
+    back = [[mid + (p - mid) * k + Vector((0, -d, -0.35 * d)) for p in rim] for k, d in ((0.01, 0.76), (0.25, 0.74), (0.5, 0.62), (0.8, 0.34))]
+    coat.append(tinted(shell(back + [rim, lip]), MILK))
+    n = len(lip)
+    hollow = mesh([p + Vector((0, 0.004, 0)) for p in lip] + [mid + Vector((s * -0.05, -0.3, -0.1))], [(i, (i + 1) % n, n) for i in range(n)], smooth=False)
+    if sum((f.normal.y for f in hollow.data.polygons)) < 0:
+        hollow.data.flip_normals()
+    hollows.append(tinted(hollow, INNER))
 
 
-def body_colour(p, n):
-    top, fade = (1.15, 0.75) if p.y > 0 else (0.8, 0.5)  # blue climbs up from the paws
-    c = mix(SNOW, GLACIER, (top - p.z) / fade)
-    return mix(c, NAVY, (0.36 - p.z) / 0.5)
-
-
-coat = [sculpt(skin + body.parts, body_colour, voxel=0.045, smooth=4, tris=5400)]
-
-# Chest ruff: three rows of rounded, scale-like clumps.
-ruff = Fur()
-for tier, (z, out, ln, count) in enumerate(((1.24, 0.54, 0.58, 9), (1.48, 0.62, 0.56, 8), (1.74, 0.66, 0.54, 9))):
-    for i in range(count):
-        a = (i - (count - 1) / 2) * math.radians(34)
-        d = Vector((math.sin(a), math.cos(a), 0))
-        ruff.normal = d
-        ruff.lock(Vector((d.x * out, 0.42 + d.y * out * 0.85, z)), d * 0.62 + Vector((0, 0, -0.8)),
-                  ln * (0.78 + 0.22 * math.cos(a)), 0.235, d * -0.1, 0.6, ROUND)
-ruff.parts += chain([((0, 0.42, 1.2), 0.56), ((0, 0.5, 1.75), 0.6)], steps=4)
-
-
-coat.append(sculpt(ruff.parts, lambda p, n: mix(FROST, SNOW, ruff.along(p) * 2), voxel=0.042, smooth=2, tris=2400))
-
-# Tail: one long comet, carried low with a gentle upward sweep.
-tail = Fur()
-spine = spline(((0, -0.95, 1.16, 0.28), (0, -1.45, 1.02, 0.44), (0, -2.1, 1.08, 0.56), (0, -2.7, 1.4, 0.48), (0, -3.1, 1.85, 0.28), (0, -3.3, 2.3, 0.06)), 40)
-for q in spine[::2]:
-    tail.parts.append(ball(q[:3], (q[3] * 1.8,) * 3))
-for ring, at in enumerate((4, 10, 16, 22)):
-    q, d = spine[at].to_3d(), (spine[at + 1] - spine[at - 1]).to_3d().normalized()
-    turn = (spine[min(40, at + 9)] - spine[min(39, at + 7)]).to_3d().normalized() - d
-    up = Vector((1, 0, 0)).cross(d)
-    for k in range(7):
-        a = (k + 0.5 * (ring % 2)) / 7 * math.tau
-        out = Vector((1, 0, 0)) * math.cos(a) + up * math.sin(a)
-        r = spine[at][3]
-        tail.normal = out
-        tail.lock(q + out * r * 0.68, d + out * 0.42, 0.62 + r * 0.6, 0.07 + r * 0.24, turn * 0.6 - out * 0.2)
-
-for x, y, ln in ((0, 0.08, 1.0), (-0.14, 0, 0.8), (0.14, 0, 0.8), (0, -0.1, 0.8)):  # drawn out to a point
-    tail.normal = Vector((0, 1, 0))
-    tail.lock((x, -2.82 + y, 1.58), (x * -0.2, -0.75, 1), ln, 0.2, (-x * 0.5, 0.15, 0.1))
-
-
-def tail_colour(p, n):
-    t = tail.along(p)
-    c = mix(SNOW, GLACIER, ((p.z - p.y) / 1.41 - 2.62 + 0.3 * (t - 0.5)) / 0.55)  # blue tip, broken up by the locks
-    return mix(mix(c, GLACIER, 0.25), c, t * 2)
-
-
-coat.append(sculpt(tail.parts, tail_colour, voxel=0.045, smooth=2, tris=3300))
-
-# Head: a big round ball with a stubby muzzle.
-head = Fur()
-skin = [ball((0, 0.72, 2.45), (2.0, 1.7, 1.66)), ball((0, 0.85, 2.2), (1.9, 1.5, 1.2))]
-skin += chain([((0, 1.4, 2.13), 0.36), ((0, 1.8, 2.07), 0.19)])
-for s in (-1, 1):
-    skin.append(ball((s * 0.13, 1.66, 2.0), (0.32, 0.4, 0.28)))  # lips
-    head.normal = Vector((s * 0.4, 1, 0))
-    for z, y, ln, dz in ((2.3, 0.78, 0.44, -0.12), (2.08, 0.82, 0.5, -0.45), (1.88, 0.9, 0.4, -0.9)):
-        head.lock((s * 0.8, y, z), (s, -0.25, dz), ln, 0.2, (0, -0.1, -0.1))
-
-
-skull = sculpt(skin + head.parts, lambda p, n: SNOW, voxel=0.042, smooth=4, tris=3800)
-coat.append(skull)
-
-extras = []
-almond = [(x * (1 + 0.25 * max(0, x) ** 3), y * (0.86 if y > 0 else 0.7) * (1 - 0.5 * max(0, x) ** 2)) for x, y in DISC]
-for s in (-1, 1):  # tall ears: white outside, blue inside
-    base, tip = Vector((s * 0.56, 0.68, 2.98)), Vector((s * 0.94, 0.6, 4.1))
-    d = tip - base
-    front = Vector((s * 0.22, 1, 0.05))
-    side = d.cross(front).normalized()
-    front = side.cross(d).normalized()
+def scarf(columns, size):
+    """A thick band around the neck. Each column: angle and height of the jagged lower edge, then of the upper edge."""
+    def at(angle, z, k):
+        a = math.radians(angle)
+        x, y = -math.sin(a), math.cos(a)
+        r = 1 / math.hypot(x / 1.72, y / (1.86 if y > 0 else 1.34))
+        r *= size * (1 - 0.13 * max(0, min(1, (z - 1.5) / 0.6)) * max(0, y))
+        return Vector((x * r * k, y * r * k, z))
     rings = []
-    for t, w in ((-0.14, 0.38), (0.0, 0.43), (0.18, 0.45), (0.38, 0.4), (0.58, 0.3), (0.77, 0.18), (0.91, 0.08), (1, 0.015)):
-        c = base + d * t + side * (-s * 0.06 * math.sin(max(0, t) * math.pi))
-        ring = [c + side * w * math.cos(a) - front * w * 0.6 * math.sin(a) for a in (k / 10 * math.pi for k in range(11))]
-        ring += [c + side * w * 0.76 * x - front * w * 0.4 * (1 - x * x) for x in (-0.95, -0.55, 0, 0.55, 0.95)]
-        rings.append(ring)
-    ear = loft(rings)
+    for i, (a, z, b, h) in enumerate(columns):
+        near = [c[1] for c in columns[max(i - 1, 0):i + 2]]
+        flare = 1.05 if z == min(near) else 0.93 if z == max(near) else 1  # tips stand off, notches tuck in
+        loose = max(0, min(1, (1.95 - h) / 0.15))  # the hanging end does not tuck in under the chin
+        thick = min(1, (h - z) / 0.35)
+        depth = min(0.18, (h - z) * 0.8 + 0.03)
+        inner = 0.5 + (0.51 - 0.25 * thick) * loose
+        rings.append([at(b, h - 0.08 * thick, inner), at(b, h, 0.86 + 0.15 * loose), at((a + b) / 2, (z + h) / 2, 0.5 + flare * 0.52), at(a, z, flare),
+                      at(a, z - depth, flare - 0.08 * thick), at(a, z - depth * 0.3, flare - 0.26 * thick)])
+    o = loft(rings, smooth=False)
+    # The outside is pale, the cut underside a shade deeper, with a crisp edge between them.
+    pale = [k >= len(o.data.polygons) - 2 or k % 6 < 3 for k in range(len(o.data.polygons))]
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    bm.faces.ensure_lookup_table()
+    bmesh.ops.split_edges(bm, edges=[e for e in bm.edges if len({pale[f.index] for f in e.link_faces}) > 1])
+    bm.to_mesh(o.data)
+    bm.free()
+    tinted(o, SHADE)
+    cols = o.data.color_attributes["Col"].data
+    for f in o.data.polygons:
+        if pale[f.index]:
+            for v in f.vertices:
+                cols[v].color = (*SCARF, 1)
+    return [o]
 
-    paint(ear, lambda p, n: mix(SNOW, GLACIER, (p.z - 3.5) / 0.8))
-    cols = ear.data.color_attributes["Col"].data
-    for i in range(len(cols)):
-        if i % 16 > 10:
-            cols[i].color = (*mix(GLACIER, NAVY, 0.45), 1)
-    coat.append(ear)
-    fluff = Fur()
-    fluff.normal = front
-    for x, ln in ((-0.2, 0.4), (0.0, 0.56), (0.2, 0.4)):
-        fluff.lock(base + side * x + front * 0.03 - d * 0.02, d.normalized() + side * x * -0.5, ln, 0.14, front * 0.1, 0.6)
-    fluff = join(fluff.parts, "fluff")
-    paint(fluff, lambda p, n: SNOW)
-    coat.append(fluff)
 
-    look = (s * 0.42, 1, 0.02)
-    eye = lambda *a, **k: extras.append(drape(skull, (s * 0.41, 1.35, 2.38), look, *a, flip=s, roll=0.2, **k))
-    eye(scaled(almond, 0.185, 0.225), INK, 0.006, bulge=0.012)
-    eye(scaled(almond, 0.158, 0.195, dy=-0.006), lambda p, n: mix(lin((255, 226, 110)), lin((240, 150, 25)), (p.z - 2.3) / 0.19), 0.018, bulge=0.012)
-    eye(scaled(DISC, 0.074, 0.105), INK, 0.036, bulge=0.005, rings=2)
-    eye(scaled(DISC, 0.036, dx=-0.035 * s, dy=0.05), WHITE, 0.05, bulge=0, rings=1)
-    mouth = spline(((0.01, -0.01), (0.09, -0.05), (0.2, -0.045), (0.31, 0.03)), 10)  # a slight smile
-    extras.append(stroke(skull, (0, 1.7, 1.98), (s * 0.5, 1, 0), mouth, 0.022, INK, flip=s))
-extras.append(shape((0, 1.97, 2.16), (0.25, 0.18, 0.17), INK))
+SIDE = [(47, 1.55, 42, 2.26), (52, 1.94, 52, 2.32), (68, 1.64, 66, 2.38), (92, 1.42, 84, 2.45), (99, 1.75, 92, 2.52), (102, 2.2, 100, 2.6), (113, 1.95, 110, 2.68),
+        (126, 1.88, 120, 2.72), (130, 2.36, 130, 2.76), (142, 2.18, 142, 2.78), (158, 2.08, 155, 2.8), (163, 2.35, 166, 2.8), (180, 2.2, 180, 2.8)]
+coat += scarf([(-11, 0.69, -12, 0.72), (-7, 0.88, -20, 1.05), (3, 1.2, -18, 1.45), (14, 1.66, -10, 1.74), (28, 1.4, 6, 2.0), (42, 1.28, 28, 2.17)] + SIDE, 1.03)
+coat += scarf([(-a, z, -b, h) for a, z, b, h in [(-10, 1.62, -10, 1.95), (10, 1.55, 10, 1.98), (27, 1.42, 20, 2.08), (42, 1.28, 32, 2.2)] + SIDE], 0.96)
 
-for y, z, h, r in ((-0.02, 1.75, 0.5, 0.12), (-0.28, 1.5, 0.66, 0.145), (-0.54, 1.52, 0.62, 0.14), (-0.79, 1.52, 0.5, 0.12), (-1.0, 1.42, 0.38, 0.1)):  # spines down the back
-    extras.append(crystal((0, y, z), (0, y - h * 0.6, z + h * 0.85), r))
-for at, side_, h in ((9, 0.5, 0.3), (13, -0.6, 0.34), (17, 0.35, 0.36), (21, -0.4, 0.34), (25, 0.55, 0.3), (29, -0.3, 0.27), (15, 1.5, 0.28), (19, -1.5, 0.28)):
-    q, d = spine[at], (spine[at + 1] - spine[at - 1]).to_3d().normalized()  # shards caught in the tail
-    out = Vector((math.sin(side_), 0, math.cos(side_)))
-    root = q.to_3d() + out * q[3] * 0.95
-    extras.append(crystal(root, root + (d * 0.75 + out) * h, 0.065))
+# Tail: one round puff, split by a zigzag into a blue base and a white tip.
+axis = Vector((0, -0.72, 0.69)).normalized()
+right = Vector((1, 0, 0))
+up = right.cross(axis)
 
-shade_folds(coat, coat)
+
+def puff(lat, k, skew=0.0):
+    a = (k + skew) / 16 * math.tau
+    lat = math.radians(lat)
+    d = axis * math.cos(lat) + (right * math.cos(a) + up * math.sin(a)) * math.sin(lat)
+    return Vector((d.x * 0.92, -1.84 + d.y * 0.94, 1.63 + d.z * 0.97))
+
+
+zigzag = [puff(104 if k % 2 else 78, k, 0.45 if k % 2 else -0.05) for k in range(16)]
+
+
+coat.append(tinted(shell([[puff(lat, k) for k in range(16)] for lat in (178, 150, 125)] + [zigzag]), lin((158, 194, 250))))
+coat.append(tinted(shell([zigzag] + [[puff(lat, k) for k in range(16)] for lat in (56, 30, 0.5)]), MILK))
+
+extras = hollows
+for s in (-1, 1):
+    eye = lambda *a, **k: extras.append(drape(head, (s * 0.51, 1.4, 2.84), (s * 0.25, 1, 0), *a, rings=2, **k))
+    eye(scaled(DISC, 0.118, 0.162), NIGHT, 0.012, bulge=0.02)
+    eye(scaled(DISC, 0.03, 0.036, dx=0.035, dy=0.065), WHITE, 0.034, bulge=0)
+extras.append(tinted(flat(hull([(-0.135, 2.02, 2.74), (0.135, 2.02, 2.74), (0, 2.06, 2.54), (0, 2.09, 2.73), (-0.1, 1.8, 2.75), (0.1, 1.8, 2.75), (0, 1.8, 2.56)])), NIGHT))
+smile = [Vector((x, 0.085 * (x / 0.2) ** 2)) for x in (i / 6 * 0.2 for i in range(-6, 7))]
+extras.append(stroke(head, (0, 1.95, 2.385), (0, 1, 0), smile, 0.024, NIGHT))
+
+shade_folds(coat, coat, strength=0.4, soft=LILAC, deep=SHADE)
 fox = join(coat + extras, "Fox")
 export([fox], "Fox")
 
